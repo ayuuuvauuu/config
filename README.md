@@ -6,6 +6,19 @@ sudo resolvectl flush-caches
 sudo resolvectl revert wlan0
 sudo resolvectl flush-caches
 
+## Bluetooth
+```bash
+# enable
+sudo rfkill unblock bluetooth
+sudo systemctl start bluetooth
+
+# disable auto-start
+sudo systemctl disable bluetooth.service
+```
+### File transfer
+- install `bluez-obex`
+- start: `sudo systemctl start blueman-mechanism.service bluetooth.service`
+- check obex: `ps aux | rg obe`
 # install wifi hotspot app! #
 
 
@@ -29,19 +42,6 @@ echo on | sudo tee /sys/bus/usb/devices/3-1/power/control
 # Config & Notes
 
 add tun2socks in local/bin or modify script to use systemwide one
-## Bluetooth
-```bash
-# enable
-sudo rfkill unblock bluetooth
-sudo systemctl start bluetooth
-
-# disable auto-start
-sudo systemctl disable bluetooth.service
-```
-### File transfer
-- install `bluez-obex`
-- start: `sudo systemctl start blueman-mechanism.service bluetooth.service`
-- check obex: `ps aux | rg obe`
 
 ## Gaming
 ```bash
@@ -1093,6 +1093,10 @@ HandleLidSwitch=ignore
 Apply: `sudo systemctl restart systemd-logind`
 
 ### NVIDIA — hibernate compatibility / skip VRAM preservation
+
+> Note: the stale `NVreg_UsePageAttributeTable=0` option was removed from
+> `/etc/modprobe.d/nvidia.conf` (kernel ignores it; only log noise). The
+> active options are listed below.
 
 The NVIDIA driver was aborting hibernate with `FBSR: could not reserve space for
 video memory preservation`. Disable NVIDIA's VRAM-preservation path so the

@@ -42,6 +42,8 @@ layers:
     k: move  0 -1
     p: scroll up
     n: scroll down
+    z: scroll up
+    x: scroll down
     a: speed 3
     capslock: speed 0.2
     f: button left

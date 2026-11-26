@@ -118,6 +118,6 @@ Notes/bitsat
 
 # --- WirePlumber SOF+Firefox fix: track local systemd overrides ---
 !.config/systemd/
-!.config/systemd/user/
-!.config/systemd/user/fix-*.service
+!.config/systemd/**
+
 /Notes/exams-pass

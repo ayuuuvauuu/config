@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Pause all media and mute all sinks when headphones/earphones are disconnected."""
+
+import os
+import re
+import select
+import subprocess
+import time
+
+STATE_FILE = "/tmp/headphone-paused-players"
+
+KEYS = ("headphone", "headset", "earphone", "earbud")
+
+
+def run(cmd):
+    try:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def mute_all():
+    try:
+        out = subprocess.check_output(
+            ["pactl", "list", "sinks", "short"], text=True, stderr=subprocess.DEVNULL
+        )
+    except Exception:
+        out = ""
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            run(["pactl", "set-sink-mute", parts[1], "1"])
+    run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1"])
+    run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"])
+
+
+def pause_all():
+    run(["playerctl", "--all-players", "pause"])
+
+
+def get_playing_players():
+    try:
+        out = subprocess.check_output(
+            ["playerctl", "--all-players", "metadata", "--format", "{{playerInstance}} {{status}}"],
+            text=True, stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        return []
+    players = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[-1] == "Playing":
+            players.append(parts[0])
+    return players
+
+
+def save_playing(players):
+    try:
+        with open(STATE_FILE, "w") as f:
+            for p in players:
+                f.write(p + "\n")
+    except Exception:
+        pass
+
+
+def resume_playing():
+    if not os.path.exists(STATE_FILE):
+        return
+    try:
+        with open(STATE_FILE) as f:
+            players = [line.strip() for line in f if line.strip()]
+    except Exception:
+        players = []
+    for p in players:
+        run(["playerctl", "--player=" + p, "play"])
+    try:
+        os.remove(STATE_FILE)
+    except Exception:
+        pass
+
+
+def unmute_all():
+    try:
+        out = subprocess.check_output(
+            ["pactl", "list", "sinks", "short"], text=True, stderr=subprocess.DEVNULL
+        )
+    except Exception:
+        out = ""
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            run(["pactl", "set-sink-mute", parts[1], "0"])
+    run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"])
+    run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+
+
+def action():
+    save_playing(get_playing_players())
+    pause_all()
+    mute_all()
+
+
+def action_reconnect():
+    resume_playing()
+    unmute_all()
+
+
+def port_available(avail_str):
+    s = avail_str.lower()
+    if "not available" in s:
+        return False
+    return ("available" in s) or ("unknown" in s)
+
+
+def headphone_port_connected(cards_text):
+    # Primary signal: WirePlumber switches the active profile to a
+    # "... Headphones ..." profile when plugged in, and to "... Speaker ..."
+    # when unplugged. This is more reliable than jack availability.
+    for line in cards_text.splitlines():
+        if "active profile" in line.lower() and "headphone" in line.lower():
+            return True
+    # Fallback: any headphone-type port reporting available.
+    pat = re.compile(r"^\t\t([^:\n]+): .*?\(type: ([^,]+), .* (available|not available|availability unknown)\)", re.M)
+    for m in pat.finditer(cards_text):
+        name = m.group(1)
+        typ = m.group(2)
+        avail = m.group(3)
+        low = (name + " " + typ).lower()
+        is_hp = (
+            any(k in low for k in KEYS)
+            or "headphone" in typ.lower()
+            or "headset" in typ.lower()
+            or "earphone" in typ.lower()
+            or "earbud" in typ.lower()
+        )
+        if is_hp and port_available(avail):
+            return True
+    return False
+
+
+def usb_headphone_connected(sinks_text):
+    names = re.findall(r"Name: (\S+)", sinks_text)
+    descs = re.findall(r"Description: (.+)", sinks_text)
+    for n, d in zip(names, descs):
+        low = (n + " " + d).lower()
+        if "usb" in low and any(k in low for k in KEYS):
+            return True
+    return False
+
+
+def connected():
+    try:
+        out = subprocess.check_output(
+            ["pactl", "list"], text=True, stderr=subprocess.DEVNULL
+        )
+    except Exception:
+        return False
+    idx = out.find("Card #")
+    if idx == -1:
+        cards = out
+        sinks = out
+    else:
+        sinks = out[:idx]
+        cards = out[idx:]
+    # Wired (analog) headphones: default sink or active profile or port availability.
+    try:
+        default_sink = subprocess.check_output(
+            ["pactl", "get-default-sink"], text=True, stderr=subprocess.DEVNULL
+        ).strip().lower()
+    except Exception:
+        default_sink = ""
+    # Wired (analog): trust the default sink name. WirePlumber switches the
+    # default sink to "...Speaker..." when headphones are unplugged.
+    if "headphone" in default_sink:
+        return True
+    if "speaker" in default_sink or "hdmi" in default_sink:
+        return False
+    # Fallback if default sink is unknown: use port availability.
+    if headphone_port_connected(cards):
+        return True
+    if usb_headphone_connected(sinks):
+        return True
+    return False
+
+
+def main():
+    try:
+        os.remove(STATE_FILE)
+    except Exception:
+        pass
+    prev = connected()
+
+    try:
+        proc = subprocess.Popen(
+            ["pactl", "subscribe"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+    except Exception:
+        proc = None
+
+    try:
+        while True:
+            if proc is not None:
+                r, _, _ = select.select([proc.stdout], [], [], 2.0)
+                if r:
+                    line = proc.stdout.readline()
+                    if not line:
+                        # pactl subscribe exited; fall back to polling
+                        proc = None
+                    else:
+                        low = line.lower()
+                        if "sink" not in low and "card" not in low:
+                            # unrelated event; skip heavy recompute
+                            continue
+            cur = connected()
+            if prev and not cur:
+                action()
+            elif (not prev) and cur:
+                action_reconnect()
+            prev = cur
+            if proc is None:
+                time.sleep(2.0)
+    finally:
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+
+if __name__ == "__main__":
+    main()

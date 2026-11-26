@@ -1,0 +1,12 @@
+[Unit]
+Description=Sway compositor
+Documentation=man:sway(1)
+
+[Service]
+ExecStart=/usr/bin/sway --unsupported-gpu
+Restart=on-failure
+RestartSec=2
+KillMode=process
+
+[Install]
+WantedBy=default.target

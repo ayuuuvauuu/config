@@ -24,21 +24,21 @@
  	],
  
  "modules-center": [
- 	"custom/notifications",
+// 	"custom/notifications",
  	"clock",
  	"custom/lock"
  	], 
  
  "modules-right": [
  	"network#speed",
-  //"network",
+//  "network",
  	"tray",
     "custom/separator#blank_3", 
     "backlight#2",
     "battery",
     "custom/separator#blank_2", 
-    "pulseaudio",
- 	"pulseaudio#microphone",
+    "group/audio",
+ 	"custom/separator#blank_2", 
  	"custom/power#1" // using rofi power use only power if u want normal
  	]
  }

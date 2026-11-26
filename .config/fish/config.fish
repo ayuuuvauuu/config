@@ -59,7 +59,10 @@ alias lz lazygit
 function nmtui
     env NEWT_COLORS_FILE=$HOME/.config/nmtui/colors NMT_NEWT_COLORS_FILE=$HOME/.config/nmtui/colors /usr/bin/nmtui $argv
 end
-alias t "tmux -u"
+
+function t
+    tmux $argv
+end
 function n
 	set tmp (mktemp -t "yazi-cwd.XXXXXX")
 	yazi $argv --cwd-file="$tmp"
@@ -129,9 +132,4 @@ function sudo
         end
     end
     command sudo $argv
-end
-
-# Autostart Sway on TTY login
-if not set -q WAYLAND_DISPLAY; and not set -q DISPLAY; and string match -q '/dev/tty*' (tty)
-    exec sway --unsupported-gpu
 end
