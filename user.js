@@ -352,3 +352,5 @@ user_pref("layout.frame_rate", 144);
 /****************************************************************************
  * END: BETTERFOX                                                           *
  ****************************************************************************/
+
+user_pref("xpinstall.signatures.required", false); // allow modified zen-mpris-tabs

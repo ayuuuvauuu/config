@@ -571,7 +571,7 @@
 	"format": "<span>{}</span>",
 	"return-type": "json",
 	"max-length": 60,
-	"exec": "playerctl --player=cmus,spotify,firefox,chrome,chromium metadata --format '{\"text\": \"{{markup_escape(title)}} ~ {{artist}}\", \"tooltip\": \"{{playerName}} : {{markup_escape(title)}}\", \"alt\": \"{{status}}\", \"class\": \"{{status}}\", \"playerName\": \"{{playerName}}\", \"url\": \"{{xesam:url}}\"}' -F 2>/dev/null | jq --unbuffered -c 'select(.playerName == \"cmus\" or .playerName == \"spotify\" or (.url | test(\"music[.]youtube[.]com|open[.]spotify[.]com\"; \"i\"))) | del(.playerName, .url)'",
+	"exec": "playerctl --all-players metadata --format '{\"text\": \"{{markup_escape(title)}} ~ {{artist}}\", \"tooltip\": \"{{playerName}} : {{markup_escape(title)}}\", \"alt\": \"{{status}}\", \"class\": \"{{status}}\", \"playerName\": \"{{playerName}}\", \"url\": \"{{xesam:url}}\"}' -F 2>/dev/null | jq --unbuffered -c 'select(.playerName == \"cmus\" or .playerName == \"spotify\" or (.url | test(\"music[.]youtube[.]com|open[.]spotify[.]com|soundcloud[.]com|bandcamp[.]com\"; \"i\"))) | del(.playerName, .url)'",
 "on-click-middle": "playerctl play-pause",
 	"scroll-step": 5.0,
 	"on-scroll-down": "~/.local/bin/playerctl.sh next",

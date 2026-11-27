@@ -13,7 +13,7 @@ get_target() {
         case "$p" in
             firefox*|chrome*|chromium*)
                 url=$(playerctl --player="$p" metadata xesam:url 2>/dev/null)
-                if [[ "$url" == *"music.youtube.com"* ]]; then
+                if [[ "$url" == *"music.youtube.com"* || "$url" == *"open.spotify.com"* ]]; then
                     echo "$p"
                     return 0
                 fi

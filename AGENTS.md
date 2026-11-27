@@ -1,5 +1,8 @@
 # AGENTS.md — Home Config
 
+> You are operating inside a live system's home directory (`/home/ayu`). Treat paths as
+> the user's home; system-wide config lives in `/etc` and is **not** tracked here.
+
 ## Repo structure
 
 Git repo `git@github.com:ayuuuvauuu/config.git` tracking a curated allowlist of
@@ -16,6 +19,7 @@ document any changes in `README.md` and back up manually.
 - HP Victus 15-fa1xxx laptop (`victus`), Intel i5-12450H + NVIDIA RTX 2050
 - Shell: fish; Wayland desktop: sway + waybar
 - Power stack: TLP, auto-cpufreq, Intel LPMD, NVIDIA RTD3
+- OpenCode runs with working directory `/home/ayu` (the home dir); relative paths are under home.
 
 ## Key docs
 
@@ -36,6 +40,7 @@ document any changes in `README.md` and back up manually.
 | LPMD config | `/etc/intel_lpmd/intel_lpmd_config.xml` | No, `chattr +i` protected |
 | OpenCode config | `~/.config/opencode/` | No (ignored by `**`) |
 | OpenSpec planning | `~/openspec/` | No (ignored by `**`) |
+| Firefox profile settings | `~/.config/mozilla/firefox/<profile>/user.js` | No (profile-specific; tracked `~/user.js` is a source copy) |
 
 ## System quirks & gotchas
 
@@ -53,6 +58,8 @@ document any changes in `README.md` and back up manually.
   Rotate and purge from history before publishing; never copy secrets into new files.
 - **`~/openspec/` is ignored** by the `**` rule, so specs/proposals there are local
   only. Add `!openspec/` rules if they should be versioned.
+- **Firefox `user.js`**: tracked `~/user.js` is a source copy; active profiles read
+  `~/.config/mozilla/firefox/<profile>/user.js`. Sync/copy after editing tracked file.
 
 ## Commands
 

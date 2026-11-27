@@ -1,5 +1,5 @@
 output "*" {
-  max_render_time 1
+  max_render_time off
 }
 
 output "eDP-1" {

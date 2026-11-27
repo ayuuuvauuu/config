@@ -1,3 +1,5 @@
 game:
   exe: /data/Games/Hollow Knight - Silksong/Hollow Knight Silksong.exe
   prefix: /home/ayu/Games/umu/hk-silksong
+system:
+  gpu: card0
