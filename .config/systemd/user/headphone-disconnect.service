@@ -1,0 +1,16 @@
+[Unit]
+Description=Pause and mute audio when headphones/earphones disconnect
+After=pipewire.service wireplumber.service
+Wants=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=/home/ayu/.local/bin/headphone-disconnect-handler
+Restart=on-failure
+RestartSec=5
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+[Install]
+WantedBy=default.target

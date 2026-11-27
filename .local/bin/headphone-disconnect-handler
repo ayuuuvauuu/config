@@ -204,7 +204,7 @@ def main():
     try:
         while True:
             if proc is not None:
-                r, _, _ = select.select([proc.stdout], [], [], 2.0)
+                r, _, _ = select.select([proc.stdout], [], [], 5.0)
                 if r:
                     line = proc.stdout.readline()
                     if not line:
@@ -222,7 +222,7 @@ def main():
                 action_reconnect()
             prev = cur
             if proc is None:
-                time.sleep(2.0)
+                time.sleep(5.0)
     finally:
         if proc is not None:
             try:

@@ -574,8 +574,9 @@
 	"exec": "playerctl --player=cmus,spotify,firefox,chrome,chromium metadata --format '{\"text\": \"{{markup_escape(title)}} ~ {{artist}}\", \"tooltip\": \"{{playerName}} : {{markup_escape(title)}}\", \"alt\": \"{{status}}\", \"class\": \"{{status}}\", \"playerName\": \"{{playerName}}\", \"url\": \"{{xesam:url}}\"}' -F 2>/dev/null | jq --unbuffered -c 'select(.playerName == \"cmus\" or .playerName == \"spotify\" or (.url | test(\"music[.]youtube[.]com|open[.]spotify[.]com\"; \"i\"))) | del(.playerName, .url)'",
 "on-click-middle": "playerctl play-pause",
 	"scroll-step": 5.0,
-	"on-scroll-down": "playerctl next",
-	"on-scroll-up": "playerctl previous",
+	"on-scroll-down": "~/.local/bin/playerctl.sh next",
+    "on-click": "~/.local/bin/playerctl.sh pause",
+	"on-scroll-up": "~/.local/bin/playerctl.sh previous",
 	"smooth-scrolling-threshold": 1,
 },
 
