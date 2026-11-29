@@ -127,6 +127,23 @@ exec --no-startup-id dbus-update-activation-environment --systemd \
 exec --no-startup-id systemctl --user start pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-wlr
 ```
 
+### Caps Lock <-> Escape swap (XWayland) — commit 4e1ca5c3940a
+Sway's `xkb_options caps:swapescape` (in `~/.config/sway/keyboard`) only remaps at
+the compositor/XKB keysym level and does not propagate to XWayland, so X11/Proton
+games that read XKB keysyms never see the swap.
+
+Changes made to push the swap into XWayland:
+- `~/.config/sway/env` (loaded by `sway.service`) sets `XKB_DEFAULT_OPTIONS=caps:swapescape`
+  and `XKB_DEFAULT_LAYOUT=us,ru` so sway/XWayland inherit the option.
+- `~/.config/environment.d/xkb.conf` mirrors the same env vars for the user session.
+- `~/.config/sway/autostart` adds
+  `exec_always --no-startup-id sh -c 'sleep 2; setxkbmap -layout us,ru -option caps:swapescape'`
+  which applies the layout + swap to the XWayland keymap on startup and on every reload.
+
+The `exec_always ... sh -c 'sleep 2; setxkbmap ...'` line spawns a short-lived `sh`
+that exits after ~2s + setxkbmap; it leaves no persistent stray process (setxkbmap
+also exits). Rapid reloads can briefly overlap but each finishes quickly.
+
 
 ## Pacman / Paru downloads
 
