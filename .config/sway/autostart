@@ -1,24 +1,25 @@
 ###############     Autostart      ##################
 set $Mod Mod4
-exec foot
-exec gammastep -O 3700
-exec wl-paste --watch cliphist store
-exec python ~/.config/sway/sway-contrib/inactive-windows-transparency.py
-exec waybar
-exec awww-daemon
-exec nm-applet
-##song notification
-#exec ~/.config/sway/scripts/sway-notify-daemon.sh
-##exec systemctl --user start sway-notify-daemon.service
 
-exec autotiling-rs
-# Track the recent-focus stack for Mod+p/Mod+n (the script prevents duplicate listeners on reload).
-exec_always --no-startup-id ~/.config/sway/scripts/previous-focus.sh --daemon
-exec_always mako
-## screen sharing
+# --- first frame: bar + notifications ---
+exec waybar
+exec mako
+#exec ~/.config/sway/scripts/sway-notify-daemon.sh
+
+
+# --- session plumbing (cheap, apps need it) ---
+# exec --no-startup-id systemctl --user start pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-wlr
+
 exec --no-startup-id dbus-update-activation-environment --systemd \
    WAYLAND_DISPLAY XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=sway XDG_SESSION_TYPE=wayland
-exec --no-startup-id systemctl --user start pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-wlr
-# Sync Esc<->Caps swap to XWayland so X11/Proton games that read XKB keysyms honor it
-# (sway's own XKB option does not propagate to XWayland). Re-run on reload.
-exec_always --no-startup-id sh -c 'sleep 2; setxkbmap -layout us,ru -option caps:swapescape'
+
+# --- cosmetic stuff, spread out so the first frame isn't competing ---
+exec --no-startup-id sh -c 'sleep 0.5; exec gammastep -O 3700'
+exec --no-startup-id sh -c 'sleep 0.5; exec awww-daemon'
+exec --no-startup-id sh -c 'sleep 1;   exec nm-applet'
+exec --no-startup-id sh -c 'sleep 2; exec python ~/.config/sway/sway-contrib/inactive-windows-transparency.py'
+exec --no-startup-id sh -c 'sleep 2;   exec autotiling-rs'
+exec --no-startup-id sh -c 'sleep 3;   exec wl-paste --watch cliphist store'
+
+exec_always --no-startup-id ~/.config/sway/scripts/previous-focus.sh --daemon
+exec_always --no-startup-id sh -c 'sleep 3; setxkbmap -layout us,ru -option caps:swapescape'

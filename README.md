@@ -1,3 +1,10 @@
+# ai search engine
+https://www.google.com/search?&udm=50&q=%s
+
+
+# fast login
+sudo loginctl enable-linger ayu
+
 # brahwalla steam commands
 PROTON_ENABLE_WAYLAND=1 gamemoderun %command% -setfps 144
 sudo resolvectl dns wlan0 192.168.49.1

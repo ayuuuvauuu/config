@@ -136,5 +136,8 @@ end
 
 # Autostart Sway on TTY login
 if not set -q WAYLAND_DISPLAY; and not set -q DISPLAY; and string match -q '/dev/tty*' (tty)
-    exec sway --unsupported-gpu
+    # ~/.config/fish/config.fish, before `exec sway`
+    #set -gx WLR_DRM_DEVICES /dev/dri/card1:/dev/dri/card0
+     exec sway --unsupported-gpu 2>/var/tmp/sway-last.log
+    #exec sway --unsupported-gpu
 end

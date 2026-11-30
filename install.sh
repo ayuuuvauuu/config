@@ -13,7 +13,10 @@ set -euo pipefail
 core=(
     # apps / utils
     zbar
+    htop
+    dysk
     cava
+    tealdeer
     localsend tumblerd wtype bat feh gammastep arttime 7zip
     tree-sitter-cli cmus git-delta unp
 

@@ -8,10 +8,15 @@
 "temperature": {
 	"interval": 3,
 	"tooltip": false,
-	"hwmon-path": [
-		"/sys/class/hwmon/hwmon1/temp1_input",
-		"/sys/class/thermal/thermal_zone0/temp"
-	],
+
+    "hwmon-path-abs": "/sys/devices/platform/coretemp.0/hwmon",
+    "input-filename": "temp1_input",
+
+	//"hwmon-path": [
+	//	"/sys/class/hwmon/hwmon1/temp1_input",
+	//	"/sys/class/thermal/thermal_zone0/temp"
+	//],
+
 	//"thermal-zone": 0,
 	"critical-threshold": 82,
 	"format-critical": "{temperatureC}°C {icon}",
