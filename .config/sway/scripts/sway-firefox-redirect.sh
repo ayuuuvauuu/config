@@ -89,7 +89,7 @@ while [ "$SECONDS" -lt "$end" ]; do
                 continue
             fi
             swaymsg "[con_id=$id] move window to workspace number $target" >/dev/null
-            moved=$(jq -c --argjson moved "$moved" --arg id "$id" '$moved + [$id]')
+            moved=$(jq -cn --argjson moved "$moved" --arg id "$id" '$moved + [$id]')
         done <<< "$assignments"
         [ "$was_running" -eq 1 ] && break
     fi

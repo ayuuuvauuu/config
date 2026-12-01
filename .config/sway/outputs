@@ -1,3 +1,6 @@
+# Disable sway's bundled swaybg (wallpaper is handled by awww).
+swaybg_command -
+
 output "*" {
   max_render_time off
 }

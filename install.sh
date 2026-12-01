@@ -14,6 +14,7 @@ core=(
     # apps / utils
     zbar
     htop
+    nvtop
     dysk
     cava
     tealdeer

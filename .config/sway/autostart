@@ -14,12 +14,14 @@ exec --no-startup-id dbus-update-activation-environment --systemd \
    WAYLAND_DISPLAY XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=sway XDG_SESSION_TYPE=wayland
 
 # --- cosmetic stuff, spread out so the first frame isn't competing ---
-exec --no-startup-id sh -c 'sleep 0.5; exec gammastep -O 3700'
-exec --no-startup-id sh -c 'sleep 0.5; exec awww-daemon'
+exec --no-startup-id sh -c 'sleep 0; exec awww-daemon'
+exec --no-startup-id sh -c 'sleep 0; exec gammastep -O 3700'
 exec --no-startup-id sh -c 'sleep 1;   exec nm-applet'
-exec --no-startup-id sh -c 'sleep 2; exec python ~/.config/sway/sway-contrib/inactive-windows-transparency.py'
-exec --no-startup-id sh -c 'sleep 2;   exec autotiling-rs'
+exec --no-startup-id sh -c 'sleep 2; python -c "import i3ipc" 2>/dev/null && exec python ~/.config/sway/sway-contrib/inactive-windows-transparency.py'
+exec --no-startup-id sh -c 'sleep 2; command -v autotiling-rs >/dev/null 2>&1 && exec autotiling-rs'
 exec --no-startup-id sh -c 'sleep 3;   exec wl-paste --watch cliphist store'
 
 exec_always --no-startup-id ~/.config/sway/scripts/previous-focus.sh --daemon
+# Xwayland inherits XKB_DEFAULT_* from sway's env; setxkbmap here only adds
+# xkbcomp warnings. Re-enable only if X11 apps need a different keymap.
 exec_always --no-startup-id sh -c 'sleep 3; setxkbmap -layout us,ru -option caps:swapescape'

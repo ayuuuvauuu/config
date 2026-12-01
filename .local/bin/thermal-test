@@ -1,0 +1,1439 @@
+#!/usr/bin/env python3
+"""thermal-test — CPU/GPU thermal stress test for laptops.
+
+Loads every CPU thread with stress(1) and the discrete GPU with an OpenCL
+FMA burn-in, then samples temperatures, clocks, power, fan RPM and throttle
+reasons once per second.  Ends with a summary of peaks and throttle time and
+leaves a CSV behind.
+
+Inspired by:
+  * s-tui (amanusk/s-tui)   — live thermal view, throttle-reason reporting
+  * gpu-burn (wilicc/gpu-burn) — sustained compute burn-in for NVIDIA GPUs
+  * OCCT / AIDA64           — phased CPU/GPU stability tests
+
+Examples:
+  thermal-test                      # CPU+GPU, 5 min, 15 s idle, 30 s cooldown
+  thermal-test -m cpu -d 600        # CPU only, 10 min
+  thermal-test -m gpu -d 120        # GPU only, 2 min
+  thermal-test --dry-run            # show detected sensors, run nothing
+
+Notes:
+  * Run on AC power — on battery the firmware power-limits the CPU/GPU and
+    the numbers are meaningless (--force overrides).
+  * CPU load needs stress(1) (package "stress").
+  * GPU load needs the NVIDIA OpenCL ICD (opencl-nvidia + ocl-icd) and
+    nvidia-smi.  The burn-in is pure FP32 FMA, which on this class of GPU
+    reaches the power limit without needing CUDA or a display server.
+  * CPU package power (RAPL) is root-only on most distros; run with sudo to
+    get a wattage column, otherwise it is left blank.
+
+Exit codes: 0 ok, 1 runtime error, 2 preflight/usage, 3 thermal abort,
+            130 interrupted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import ctypes as C
+import fcntl
+import glob
+import os
+import platform
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Optional
+
+VERSION = "1.0"
+
+DEFAULT_DURATION = 300
+DEFAULT_IDLE = 15
+DEFAULT_COOLDOWN = 30
+DEFAULT_MAX_CPU = 99.0
+DEFAULT_MAX_GPU = 90.0
+SAMPLE_INTERVAL = 1.0
+
+# NVML clocks_event_reasons bits
+GPU_THERMAL_MASK = 0x020 | 0x040
+GPU_POWER_MASK = 0x004
+
+SPARK = "▁▂▃▄▅▆▇█"
+SPARK_LO, SPARK_HI = 35.0, 100.0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# tiny helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _read(path: str, default: Optional[str] = None) -> Optional[str]:
+    try:
+        with open(path, "r") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def _read_float(path: str) -> Optional[float]:
+    v = _read(path)
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _read_int(path: str) -> Optional[int]:
+    v = _read(path)
+    try:
+        return int(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _run(cmd: list[str], timeout: float = 5.0) -> Optional[str]:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.stdout.strip() if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _dur(seconds: float) -> str:
+    seconds = int(round(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    return f"{seconds // 60}m {seconds % 60:02d}s"
+
+
+def _fmt(v: Optional[float], spec: str = ".1f", unit: str = "", dash: str = "--") -> str:
+    return f"{v:{spec}}{unit}" if v is not None else dash
+
+
+def _watts(v: Optional[float]) -> str:
+    return f"{v:5.1f}W" if v is not None else "   --W"
+
+
+def _ghz(mhz: Optional[float]) -> str:
+    return f"{mhz / 1000.0:4.2f}GHz" if mhz is not None else "  --GHz"
+
+
+def _mhz(v: Optional[float]) -> str:
+    return f"{v:5.0f}MHz" if v is not None else "   --MHz"
+
+
+def _tri(values) -> tuple[Optional[float], Optional[float], Optional[float]]:
+    """(min, mean, max) over the non-None values."""
+    vals = [v for v in values if v is not None]
+    if not vals:
+        return None, None, None
+    return min(vals), sum(vals) / len(vals), max(vals)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# sensors
+# ─────────────────────────────────────────────────────────────────────────────
+
+@dataclass
+class Sample:
+    phase: str
+    elapsed: float
+    cpu_pkg: Optional[float] = None
+    cpu_core: Optional[float] = None
+    cpu_mhz: Optional[float] = None
+    cpu_w: Optional[float] = None
+    gpu_temp: Optional[float] = None
+    gpu_w: Optional[float] = None
+    gpu_mhz: Optional[float] = None
+    gpu_util: Optional[float] = None
+    fan1: Optional[int] = None
+    fan2: Optional[int] = None
+    nvme: Optional[float] = None
+    gpu_mask: int = 0
+    cpu_thr: bool = False
+
+
+class Sensors:
+    """Discover hwmon / sysfs / nvidia-smi sources once, then sample cheaply."""
+
+    def __init__(self, want_gpu: bool = True):
+        self.want_gpu = want_gpu
+        self.hwmons: dict[str, str] = {}
+        for p in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
+            name = _read(os.path.join(p, "name"))
+            if name and name not in self.hwmons:
+                self.hwmons[name] = p
+
+        self.pkg_temp: Optional[str] = None
+        self.core_temps: list[str] = []
+        self.tjmax: Optional[float] = None
+        ct = self.hwmons.get("coretemp")
+        if ct:
+            for tp in sorted(glob.glob(os.path.join(ct, "temp*_input"))):
+                label = _read(tp[:-6] + "_label") or ""
+                if label.lower().startswith("package"):
+                    self.pkg_temp = tp
+                else:
+                    self.core_temps.append(tp)
+            tj = _read_float(os.path.join(ct, "temp1_crit"))
+            self.tjmax = tj / 1000.0 if tj and tj > 1000 else tj
+
+        # fallback: acpitz when coretemp is missing
+        self.acpi_temp = None
+        acpi = self.hwmons.get("acpitz")
+        if acpi:
+            self.acpi_temp = os.path.join(acpi, "temp1_input")
+
+        # fans: prefer the laptop's own hwmon
+        self.fans: list[str] = []
+        order = [n for n in ("hp", "asus", "thinkpad", "acpi") if n in self.hwmons]
+        order += [n for n in self.hwmons if n not in order]
+        for name in order:
+            found = sorted(glob.glob(os.path.join(self.hwmons[name], "fan*_input")))
+            if found:
+                self.fans = found
+                break
+
+        # nvme composite
+        self.nvme_temp = None
+        nvme = self.hwmons.get("nvme")
+        if nvme:
+            composite = None
+            for tp in sorted(glob.glob(os.path.join(nvme, "temp*_input"))):
+                if (_read(tp[:-6] + "_label") or "").lower() == "composite":
+                    composite = tp
+                    break
+            self.nvme_temp = composite or os.path.join(nvme, "temp1_input")
+
+        # CPU frequency (intel_pstate exposes scaling_cur_freq in kHz)
+        self.freq_paths = sorted(
+            glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq")
+        )
+
+        # RAPL package energy
+        self.rapl_path = None
+        self.rapl_max = None
+        self.rapl_last: Optional[float] = None
+        self.rapl_last_t: Optional[float] = None
+        for p in (
+            "/sys/class/powercap/intel-rapl:0/energy_uj",
+            "/sys/class/powercap/intel-rapl/intel-rapl:0/energy_uj",
+        ):
+            if _read_float(p) is not None:
+                self.rapl_path = p
+                self.rapl_max = _read_float(os.path.dirname(p) + "/max_energy_range_uj")
+                break
+
+        # CPU throttle counters (package level, cpu0 is enough)
+        base = "/sys/devices/system/cpu/cpu0/thermal_throttle"
+        self.thr_count_path = os.path.join(base, "package_throttle_count")
+        self.thr_ms_path = os.path.join(base, "package_throttle_total_time_ms")
+        self._last_thr_count = _read_int(self.thr_count_path) or 0
+
+        # power supplies
+        self.mains: list[str] = []
+        self.batteries: list[str] = []
+        for p in sorted(glob.glob("/sys/class/power_supply/*")):
+            t = _read(os.path.join(p, "type"))
+            if t == "Mains":
+                self.mains.append(p)
+            elif t == "Battery":
+                self.batteries.append(p)
+
+        self.gpu_name: Optional[str] = None
+        self.gpu_available = False
+        self._reason_prefix = "clocks_event_reasons"
+        if want_gpu and shutil.which("nvidia-smi"):
+            name = _run(
+                ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                timeout=4,
+            )
+            if name:
+                self.gpu_name = name.splitlines()[0].strip()
+                self.gpu_available = True
+
+    # -- state ---------------------------------------------------------------
+    def ac_online(self) -> Optional[bool]:
+        vals = [_read_int(os.path.join(p, "online")) for p in self.mains]
+        vals = [v for v in vals if v is not None]
+        return any(vals) if vals else None
+
+    def battery_percent(self) -> Optional[int]:
+        for p in self.batteries:
+            v = _read_int(os.path.join(p, "capacity"))
+            if v is not None:
+                return v
+        return None
+
+    def battery_status(self) -> Optional[str]:
+        for p in self.batteries:
+            v = _read(os.path.join(p, "status"))
+            if v:
+                return v
+        return None
+
+    def cpu_throttle_snapshot(self) -> tuple[int, int]:
+        return (
+            _read_int(self.thr_count_path) or 0,
+            _read_int(self.thr_ms_path) or 0,
+        )
+
+    # -- sampling ------------------------------------------------------------
+    def _cpu_temp(self) -> tuple[Optional[float], Optional[float]]:
+        pkg = _read_float(self.pkg_temp) if self.pkg_temp else None
+        cores = [_read_float(p) for p in self.core_temps]
+        pkg = pkg / 1000.0 if pkg is not None else None
+        cores = [v / 1000.0 for v in cores if v is not None]
+        core_max = max(cores) if cores else None
+        if pkg is None:
+            pkg = _read_float(self.acpi_temp) if self.acpi_temp else None
+            pkg = pkg / 1000.0 if pkg is not None else None
+        if core_max is None:
+            core_max = pkg
+        return pkg, core_max
+
+    def _cpu_mhz(self) -> Optional[float]:
+        vals = [_read_float(p) for p in self.freq_paths]
+        vals = [v for v in vals if v and v > 0]
+        return (sum(vals) / len(vals)) / 1000.0 if vals else None
+
+    def _cpu_watts(self) -> Optional[float]:
+        if not self.rapl_path:
+            return None
+        e = _read_float(self.rapl_path)
+        if e is None:
+            return None
+        now = time.monotonic()
+        if self.rapl_last is None or self.rapl_last_t is None:
+            self.rapl_last, self.rapl_last_t = e, now
+            return None
+        delta = e - self.rapl_last
+        if delta < 0 and self.rapl_max:
+            delta += self.rapl_max
+        dt = now - self.rapl_last_t
+        self.rapl_last, self.rapl_last_t = e, now
+        if delta < 0 or dt <= 0:
+            return None
+        return delta / 1_000_000.0 / dt
+
+    def _gpu(self) -> dict:
+        if not (self.want_gpu and self.gpu_available):
+            return {}
+        base = "temperature.gpu,power.draw,clocks.sm,utilization.gpu"
+        prefix = self._reason_prefix
+        fields = (
+            f"{base},{prefix}.sw_power_cap,"
+            f"{prefix}.sw_thermal_slowdown,{prefix}.hw_thermal_slowdown"
+        )
+        out = _run(
+            ["nvidia-smi", f"--query-gpu={fields}", "--format=csv,noheader,nounits"],
+            timeout=4,
+        )
+        if not out and prefix != "clocks_throttle_reasons":
+            prefix = "clocks_throttle_reasons"
+            fields = (
+                f"{base},{prefix}.sw_power_cap,"
+                f"{prefix}.sw_thermal_slowdown,{prefix}.hw_thermal_slowdown"
+            )
+            out = _run(
+                ["nvidia-smi", f"--query-gpu={fields}", "--format=csv,noheader,nounits"],
+                timeout=4,
+            )
+            if out:
+                self._reason_prefix = prefix
+        if not out:
+            return {}
+        parts = [p.strip() for p in out.splitlines()[0].split(",")]
+        if len(parts) < 7:
+            return {}
+
+        def num(s: str) -> Optional[float]:
+            try:
+                return float(s)
+            except ValueError:
+                return None
+
+        def active(s: str) -> bool:
+            return s.strip().lower() == "active"
+
+        mask = 0
+        if active(parts[4]):
+            mask |= GPU_POWER_MASK
+        if active(parts[5]):
+            mask |= 0x20
+        if active(parts[6]):
+            mask |= 0x40
+        return {
+            "gpu_temp": num(parts[0]),
+            "gpu_w": num(parts[1]),
+            "gpu_mhz": num(parts[2]),
+            "gpu_util": num(parts[3]),
+            "gpu_mask": mask,
+        }
+
+    def sample(self, phase: str, elapsed: float) -> Sample:
+        cpu_pkg, cpu_core = self._cpu_temp()
+        fans = [_read_int(p) for p in self.fans[:2]]
+        while len(fans) < 2:
+            fans.append(None)
+        gpu = self._gpu()
+
+        thr_count = _read_int(self.thr_count_path) or 0
+        cpu_thr = thr_count > self._last_thr_count
+        self._last_thr_count = thr_count
+
+        return Sample(
+            phase=phase,
+            elapsed=elapsed,
+            cpu_pkg=cpu_pkg,
+            cpu_core=cpu_core,
+            cpu_mhz=self._cpu_mhz(),
+            cpu_w=self._cpu_watts(),
+            gpu_temp=gpu.get("gpu_temp"),
+            gpu_w=gpu.get("gpu_w"),
+            gpu_mhz=gpu.get("gpu_mhz"),
+            gpu_util=gpu.get("gpu_util"),
+            fan1=fans[0],
+            fan2=fans[1],
+            nvme=(_read_float(self.nvme_temp) or 0) / 1000.0 if self.nvme_temp else None,
+            gpu_mask=gpu.get("gpu_mask", 0),
+            cpu_thr=cpu_thr,
+        )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# OpenCL burn-in worker (runs in its own process)
+# ─────────────────────────────────────────────────────────────────────────────
+
+CL_KERNEL = b"""
+__kernel void burn(__global float *out, int iters)
+{
+    uint gid = get_global_id(0);
+    float4 x = (float4)(gid * 1e-7f, gid * 2e-7f, gid * 3e-7f, gid * 4e-7f);
+    float4 a = (float4)(1.0000001f, 1.0000002f, 1.0000003f, 1.0000004f);
+    float4 b = (float4)(1e-9f, 2e-9f, 3e-9f, 4e-9f);
+    for (int i = 0; i < iters; ++i) {
+        x = fma(x, a, b) * 0.999999f;
+    }
+    out[gid] = x.x + x.y + x.z + x.w;
+}
+"""
+
+
+class OpenCLBurner:
+    """Sustained FP32 FMA load on the first NVIDIA OpenCL device."""
+
+    CL_DEVICE_TYPE_GPU = 4
+    CL_CONTEXT_PLATFORM = 0x1084
+    CL_MEM_WRITE_ONLY = 2
+    CL_DEVICE_NAME = 0x102B
+    CL_PROGRAM_BUILD_LOG = 0x1183
+
+    def __init__(self):
+        self.cl = self._load_lib()
+        self._bind()
+        self.platform, self.device = self._pick_device()
+        self.ctx = self._context(self.platform)
+        self.queue = self._queue(self.ctx, self.device)
+        self.program = self._program(self.ctx, self.device)
+        self.kernel = self._kernel(self.program)
+        self.n = 1 << 20
+        self.local = 256
+        self.global_size = (C.c_size_t * 1)(self.n)
+        self.local_size = (C.c_size_t * 1)(self.local)
+        self.buf = C.c_void_p(
+            self._ck(
+                self.cl.clCreateBuffer(
+                    self.ctx, self.CL_MEM_WRITE_ONLY, 4 * self.n, None, C.byref(self.err)
+                ),
+                "clCreateBuffer",
+            )
+        )
+        self._set_buf_arg()
+        self.iters = 20000
+        self._calibrate()
+
+    # -- binding -------------------------------------------------------------
+    @staticmethod
+    def _load_lib():
+        for name in ("libOpenCL.so.1", "libOpenCL.so"):
+            try:
+                return C.CDLL(name)
+            except OSError:
+                pass
+        raise RuntimeError("libOpenCL not found (install ocl-icd)")
+
+    def _bind(self):
+        cl = self.cl
+        H, U, I, S = C.c_void_p, C.c_uint, C.c_int, C.c_size_t
+        P = C.POINTER
+
+        def fn(name, restype, argtypes):
+            f = getattr(cl, name)
+            f.restype = restype
+            f.argtypes = argtypes
+            return f
+
+        self.clGetPlatformIDs = fn("clGetPlatformIDs", I, [U, P(H), P(U)])
+        self.clGetDeviceIDs = fn("clGetDeviceIDs", I, [H, C.c_ulonglong, U, P(H), P(U)])
+        self.clGetDeviceInfo = fn("clGetDeviceInfo", I, [H, U, S, C.c_void_p, P(S)])
+        self.clCreateContext = fn(
+            "clCreateContext", H, [P(C.c_ssize_t), U, P(H), H, H, P(I)]
+        )
+        self.clCreateCommandQueue = fn(
+            "clCreateCommandQueue", H, [H, H, C.c_ulonglong, P(I)]
+        )
+        self.clCreateProgramWithSource = fn(
+            "clCreateProgramWithSource", H, [H, U, P(C.c_char_p), P(S), P(I)]
+        )
+        self.clBuildProgram = fn("clBuildProgram", I, [H, U, P(H), C.c_char_p, H, H])
+        self.clGetProgramBuildInfo = fn(
+            "clGetProgramBuildInfo", I, [H, H, U, S, C.c_void_p, P(S)]
+        )
+        self.clCreateKernel = fn("clCreateKernel", H, [H, C.c_char_p, P(I)])
+        self.clCreateBuffer = fn(
+            "clCreateBuffer", H, [H, C.c_ulonglong, S, H, P(I)]
+        )
+        self.clSetKernelArg = fn("clSetKernelArg", I, [H, U, S, C.c_void_p])
+        self.clEnqueueNDRangeKernel = fn(
+            "clEnqueueNDRangeKernel", I, [H, H, U, P(S), P(S), P(S), U, H, H]
+        )
+        self.clFinish = fn("clFinish", I, [H])
+        self.clReleaseKernel = fn("clReleaseKernel", I, [H])
+        self.clReleaseProgram = fn("clReleaseProgram", I, [H])
+        self.clReleaseCommandQueue = fn("clReleaseCommandQueue", I, [H])
+        self.clReleaseContext = fn("clReleaseContext", I, [H])
+        self.clReleaseMemObject = fn("clReleaseMemObject", I, [H])
+        self.err = C.c_int(0)
+
+    def _ck(self, value, what: str):
+        if self.err.value != 0:
+            raise RuntimeError(f"{what} failed (OpenCL error {self.err.value})")
+        return value
+
+    def _device_name(self, dev) -> str:
+        size = C.c_size_t()
+        self.clGetDeviceInfo(dev, self.CL_DEVICE_NAME, 0, None, C.byref(size))
+        buf = C.create_string_buffer(size.value)
+        self.clGetDeviceInfo(dev, self.CL_DEVICE_NAME, size.value, buf, None)
+        return buf.value.decode(errors="replace")
+
+    def _pick_device(self):
+        n = C.c_uint()
+        self._ck(self.clGetPlatformIDs(0, None, C.byref(n)), "clGetPlatformIDs")
+        if n.value == 0:
+            raise RuntimeError("no OpenCL platform found")
+        pids = (C.c_void_p * n.value)()
+        self.clGetPlatformIDs(n.value, pids, None)
+
+        candidates = []
+        for pid in pids:
+            nd = C.c_uint()
+            if self.clGetDeviceIDs(pid, self.CL_DEVICE_TYPE_GPU, 0, None, C.byref(nd)) != 0:
+                continue
+            if nd.value == 0:
+                continue
+            dids = (C.c_void_p * nd.value)()
+            self.clGetDeviceIDs(pid, self.CL_DEVICE_TYPE_GPU, nd.value, dids, None)
+            for did in dids:
+                candidates.append((self._device_name(did), pid, did))
+        if not candidates:
+            raise RuntimeError("no OpenCL GPU device found")
+        for name, pid, did in candidates:
+            if "nvidia" in name.lower():
+                return pid, did
+        return candidates[0][1], candidates[0][2]
+
+    def _context(self, platform):
+        props = (C.c_ssize_t * 3)(
+            self.CL_CONTEXT_PLATFORM,
+            C.cast(C.c_void_p(platform), C.c_void_p).value,
+            0,
+        )
+        devs = (C.c_void_p * 1)(self.device)
+        ctx = self.clCreateContext(props, 1, devs, None, None, C.byref(self.err))
+        return C.c_void_p(self._ck(ctx, "clCreateContext"))
+
+    def _queue(self, ctx, dev):
+        q = self.clCreateCommandQueue(ctx, dev, 0, C.byref(self.err))
+        return C.c_void_p(self._ck(q, "clCreateCommandQueue"))
+
+    def _program(self, ctx, dev):
+        src = C.c_char_p(CL_KERNEL)
+        prog = self.clCreateProgramWithSource(
+            ctx, 1, C.byref(src), None, C.byref(self.err)
+        )
+        prog = C.c_void_p(self._ck(prog, "clCreateProgramWithSource"))
+        devs = (C.c_void_p * 1)(dev)
+        rc = self.clBuildProgram(prog, 1, devs, b"-cl-fast-relaxed-math", None, None)
+        if rc != 0:
+            size = C.c_size_t()
+            self.clGetProgramBuildInfo(prog, dev, self.CL_PROGRAM_BUILD_LOG, 0, None, C.byref(size))
+            log = C.create_string_buffer(size.value or 1)
+            self.clGetProgramBuildInfo(
+                prog, dev, self.CL_PROGRAM_BUILD_LOG, size.value, log, None
+            )
+            raise RuntimeError("OpenCL build failed:\n" + log.value.decode(errors="replace"))
+        return prog
+
+    def _kernel(self, prog):
+        k = self.clCreateKernel(prog, b"burn", C.byref(self.err))
+        return C.c_void_p(self._ck(k, "clCreateKernel"))
+
+    def _set_buf_arg(self):
+        self._ck(
+            self.clSetKernelArg(self.kernel, 0, C.sizeof(C.c_void_p), C.byref(self.buf)),
+            "clSetKernelArg(buf)",
+        )
+
+    def _launch(self, iters: int):
+        it = C.c_int(iters)
+        self._ck(
+            self.clSetKernelArg(self.kernel, 1, C.sizeof(C.c_int), C.byref(it)),
+            "clSetKernelArg(iters)",
+        )
+        self._ck(
+            self.clEnqueueNDRangeKernel(
+                self.queue,
+                self.kernel,
+                1,
+                None,
+                self.global_size,
+                self.local_size,
+                0,
+                None,
+                None,
+            ),
+            "clEnqueueNDRangeKernel",
+        )
+        self._ck(self.clFinish(self.queue), "clFinish")
+
+    def _calibrate(self):
+        # warm-up (JIT + page-in), then size a launch to ~120 ms
+        self._launch(self.iters)
+        best = 1e9
+        for _ in range(3):
+            t0 = time.perf_counter()
+            self._launch(self.iters)
+            best = min(best, time.perf_counter() - t0)
+        target = 0.12
+        if best > 0:
+            self.iters = int(self.iters * target / best)
+        self.iters = max(2000, min(self.iters, 5_000_000))
+        self._launch(self.iters)
+
+    def run_forever(self):
+        print("ready", flush=True)
+        while True:
+            self._launch(self.iters)
+
+
+def gpu_worker_main(iters_hint: int) -> int:
+    try:
+        burner = OpenCLBurner()
+        if iters_hint:
+            burner.iters = iters_hint
+            burner._launch(burner.iters)
+        burner.run_forever()
+    except KeyboardInterrupt:
+        return 0
+    except Exception:
+        traceback.print_exc()
+        return 1
+    return 0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# child processes
+# ─────────────────────────────────────────────────────────────────────────────
+
+class Child:
+    def __init__(self, cmd: list[str], name: str):
+        self.name = name
+        self.proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    def alive(self) -> bool:
+        return self.proc.poll() is None
+
+    def stop(self):
+        if self.proc.poll() is not None:
+            return
+        try:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+class GpuWorker(Child):
+    def __init__(self, script: str, timeout: float = 30.0):
+        self.name = "gpu"
+        self.proc = subprocess.Popen(
+            [sys.executable, script, "--gpu-worker", "0"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        self.error: Optional[str] = None
+        r, _, _ = select.select([self.proc.stdout], [], [], timeout)
+        if not r:
+            self._fail("GPU worker did not become ready (timeout)")
+        line = self.proc.stdout.readline().strip()
+        if line != "ready":
+            self._fail("GPU worker failed to start")
+        self.proc.stdout.close()
+
+    def _fail(self, msg: str):
+        super().stop()
+        err = ""
+        if self.proc.stderr:
+            try:
+                err = self.proc.stderr.read()
+            except (OSError, ValueError):
+                pass
+        detail = (err or "").strip().splitlines()
+        if detail:
+            msg += "\n  " + "\n  ".join(detail[-6:])
+        self.error = msg
+        raise RuntimeError(msg)
+
+    def stop(self):
+        super().stop()
+        if self.proc.poll() is not None and self.error is None and self.proc.stderr:
+            try:
+                out = self.proc.stderr.read()
+            except (OSError, ValueError):
+                out = ""
+            if out and out.strip():
+                self.error = out.strip().splitlines()[-1]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# display
+# ─────────────────────────────────────────────────────────────────────────────
+
+class Printer:
+    def __init__(self, color: bool):
+        self.color = color
+        self.cpu_hist: list[float] = []
+        self.gpu_hist: list[float] = []
+
+    def paint(self, text: str, code: str) -> str:
+        return f"\033[{code}m{text}\033[0m" if self.color else text
+
+    def temp(self, v: Optional[float], limit: float) -> str:
+        if v is None:
+            return "  --  "
+        s = f"{v:5.1f}°C"
+        if v >= limit - 3:
+            return self.paint(s, "1;31")
+        if v >= limit - 12:
+            return self.paint(s, "33")
+        return self.paint(s, "32")
+
+    def spark(self, hist: list[float], width: int = 10) -> str:
+        vals = hist[-width:]
+        if not vals:
+            return " " * width
+        lo, hi = SPARK_LO, SPARK_HI
+        if hi - lo <= 0:
+            hi = lo + 1
+        chars = []
+        for v in vals:
+            idx = int((v - lo) / (hi - lo) * (len(SPARK) - 1))
+            chars.append(SPARK[max(0, min(len(SPARK) - 1, idx))])
+        return " " * (width - len(chars)) + "".join(chars)
+
+    def banner(self, text: str):
+        print(self.paint(f"▶ {text}", "1;36"), flush=True)
+
+    def sample(self, s: Sample, limit_cpu: float, limit_gpu: float):
+        if s.cpu_pkg is not None:
+            self.cpu_hist.append(s.cpu_pkg)
+        if s.gpu_temp is not None:
+            self.gpu_hist.append(s.gpu_temp)
+
+        cpu = f"CPU {self.temp(s.cpu_pkg, limit_cpu)} "
+        cpu += f"{_watts(s.cpu_w)} "
+        cpu += f"{_ghz(s.cpu_mhz)} "
+        cpu += self.paint(self.spark(self.cpu_hist), "90")
+
+        gpu = f"GPU {self.temp(s.gpu_temp, limit_gpu)} "
+        gpu += f"{_watts(s.gpu_w)} "
+        gpu += f"{_mhz(s.gpu_mhz)} "
+        gpu += self.paint(self.spark(self.gpu_hist), "90")
+
+        fans = f"{s.fan1 or 0:4d}/{s.fan2 or 0:4d} RPM"
+        thr = ""
+        if s.cpu_thr or (s.gpu_mask & GPU_THERMAL_MASK):
+            thr = " " + self.paint("THR", "1;31")
+
+        print(
+            f"{int(s.elapsed):4d}s │ {cpu} │ {gpu} │ fan {fans}{thr}",
+            flush=True,
+        )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CSV
+# ─────────────────────────────────────────────────────────────────────────────
+
+class CsvLog:
+    HEADER = [
+        "time",
+        "elapsed_s",
+        "phase",
+        "cpu_pkg_c",
+        "cpu_core_c",
+        "cpu_mhz",
+        "cpu_w",
+        "gpu_c",
+        "gpu_w",
+        "gpu_mhz",
+        "gpu_util_pct",
+        "fan1_rpm",
+        "fan2_rpm",
+        "nvme_c",
+        "gpu_throttle_mask",
+        "cpu_throttled",
+    ]
+
+    def __init__(self, path: str):
+        self.path = path
+        self.f = open(path, "w", newline="")
+        self.w = csv.writer(self.f)
+        self.w.writerow(self.HEADER)
+
+    def write(self, s: Sample):
+        self.w.writerow(
+            [
+                datetime.now().isoformat(timespec="seconds"),
+                f"{s.elapsed:.1f}",
+                s.phase,
+                _fmt(s.cpu_pkg, ".2f", dash=""),
+                _fmt(s.cpu_core, ".2f", dash=""),
+                _fmt(s.cpu_mhz, ".0f", dash=""),
+                _fmt(s.cpu_w, ".2f", dash=""),
+                _fmt(s.gpu_temp, ".2f", dash=""),
+                _fmt(s.gpu_w, ".2f", dash=""),
+                _fmt(s.gpu_mhz, ".0f", dash=""),
+                _fmt(s.gpu_util, ".0f", dash=""),
+                s.fan1 if s.fan1 is not None else "",
+                s.fan2 if s.fan2 is not None else "",
+                _fmt(s.nvme, ".1f", dash=""),
+                f"0x{s.gpu_mask:x}",
+                int(s.cpu_thr),
+            ]
+        )
+        self.f.flush()
+
+    def close(self):
+        try:
+            self.f.close()
+        except OSError:
+            pass
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# power profile + lock
+# ─────────────────────────────────────────────────────────────────────────────
+
+class PowerProfile:
+    def __init__(self, enabled: bool):
+        self.enabled = enabled and shutil.which("powerprofilesctl") is not None
+        self.orig: Optional[str] = None
+        self.changed = False
+        if self.enabled:
+            self.orig = _run(["powerprofilesctl", "get"])
+            if not self.orig:
+                self.enabled = False
+
+    def boost(self) -> bool:
+        if not self.enabled or self.orig == "performance":
+            return False
+        return _run(["powerprofilesctl", "set", "performance"]) is not None
+
+    def restore(self):
+        if self.enabled and self.changed and self.orig:
+            _run(["powerprofilesctl", "set", self.orig])
+            self.changed = False
+
+
+class RunLock:
+    def __init__(self):
+        base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+        path = os.path.join(base, f"thermal-test-{os.getuid()}.lock")
+        self.fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(self.fd)
+            raise SystemExit("another thermal-test is already running")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# summary
+# ─────────────────────────────────────────────────────────────────────────────
+
+def print_summary(
+    samples: list[Sample],
+    args,
+    sensors: Sensors,
+    profile: PowerProfile,
+    csv_path: str,
+    thr_start: Optional[tuple[int, int]],
+    thr_end: Optional[tuple[int, int]],
+    aborted: Optional[str],
+    interrupted: bool,
+    gpu_note: Optional[str] = None,
+):
+    stress = [s for s in samples if s.phase == "stress"]
+    idle = [s for s in samples if s.phase == "idle"]
+    cool = [s for s in samples if s.phase == "cooldown"]
+
+    width = 78
+    print()
+    print("═" * width)
+    print(f"  THERMAL TEST SUMMARY{' ' * 30}{datetime.now():%a %d %b %Y %H:%M}")
+    print("═" * width)
+
+    test_secs = args.duration
+    if (interrupted or aborted) and stress:
+        test_secs = stress[-1].elapsed
+    run_desc = f"{_dur(test_secs)} stress · mode {args.mode}"
+    if idle:
+        run_desc += f" · {_dur(args.idle)} idle"
+    print(f"  Run          {run_desc} · {len(samples)} samples")
+    ac = sensors.ac_online()
+    power = "AC" if ac else ("battery" if ac is False else "unknown")
+    prof = (profile.orig or "n/a") + (" (restored)" if profile.changed else "")
+    print(f"  Power        {power} · profile {prof}")
+
+    if idle:
+        tail = idle[len(idle) // 2 :] or idle
+        ip = _tri([s.cpu_pkg for s in tail])
+        ig = _tri([s.gpu_temp for s in tail])
+        if1 = max([s.fan1 for s in tail if s.fan1], default=None)
+        if2 = max([s.fan2 for s in tail if s.fan2], default=None)
+        idle_bits = [f"CPU {_fmt(ip[1])}°C"]
+        if ig[1] is not None:
+            idle_bits.append(f"GPU {_fmt(ig[1])}°C")
+        idle_bits.append(f"fans {if1 or 0}/{if2 or 0} RPM")
+        print("  Idle         " + " · ".join(idle_bits))
+    print()
+
+    # CPU
+    thr_ms = 0
+    if stress:
+        pkg = _tri([s.cpu_pkg for s in stress])
+        core = _tri([s.cpu_core for s in stress])
+        tail = stress[int(len(stress) * 0.2) :] or stress
+        freq = _tri([s.cpu_mhz for s in tail])
+        print(f"  CPU          {cpu_model()} · {len(sensors.freq_paths)} threads")
+        line = f"    temp       peak {_fmt(pkg[2])}°C pkg"
+        if core[2] is not None and core[2] > (pkg[2] or 0) + 0.5:
+            line += f" / {_fmt(core[2])}°C core"
+        line += f" · avg {_fmt(pkg[1])}°C"
+        print(line)
+        if freq[1] is not None:
+            print(
+                f"    clock      {_fmt(freq[1] / 1000.0, '.2f')} GHz avg · "
+                f"{_fmt(freq[0] / 1000.0, '.2f')} GHz min sustained"
+            )
+        if thr_start and thr_end:
+            thr_ms = max(0, thr_end[1] - thr_start[1])
+        if thr_ms > 0:
+            print(f"    throttle   {thr_ms / 1000:.1f} s package")
+        else:
+            print("    throttle   none detected")
+    else:
+        print("  CPU          not tested")
+
+    print()
+
+    # GPU
+    gpu_samples = [s for s in stress if s.gpu_temp is not None]
+    if gpu_samples:
+        gt = _tri([s.gpu_temp for s in gpu_samples])
+        gw = _tri([s.gpu_w for s in gpu_samples])
+        gm = _tri([s.gpu_mhz for s in gpu_samples])
+        thermal = sum(1 for s in gpu_samples if s.gpu_mask & GPU_THERMAL_MASK)
+        pc = sum(1 for s in gpu_samples if s.gpu_mask & GPU_POWER_MASK)
+        print(f"  GPU          {sensors.gpu_name or 'NVIDIA GPU'}")
+        print(f"    temp       peak {_fmt(gt[2])}°C · avg {_fmt(gt[1])}°C")
+        print(
+            f"    power      {_fmt(gw[2])} W peak · "
+            f"{_fmt(gm[1], '.0f')} MHz avg"
+        )
+        pct = 100.0 * pc / len(gpu_samples)
+        print(
+            f"    limits     power-cap {pct:.0f}% of samples · "
+            f"thermal slowdown {thermal}"
+        )
+    elif args.mode in ("gpu", "both"):
+        print("  GPU          not available / not tested")
+    else:
+        print("  GPU          not tested")
+
+    # misc
+    nv = _tri([s.nvme for s in stress])
+    f1 = max([s.fan1 for s in stress if s.fan1], default=None)
+    f2 = max([s.fan2 for s in stress if s.fan2], default=None)
+    if nv[2] is not None or f1 or f2:
+        print()
+        print(
+            f"  Other        NVMe peak {_fmt(nv[2])}°C · "
+            f"fans peak {f1 or 0}/{f2 or 0} RPM"
+        )
+
+    if cool:
+        last = cool[-1]
+        cool_bits = [f"CPU {_fmt(last.cpu_pkg)}°C"]
+        if last.gpu_temp is not None:
+            cool_bits.append(f"GPU {_fmt(last.gpu_temp)}°C")
+        print(
+            f"  Cooldown     after {_dur(args.cooldown)}: "
+            + " · ".join(cool_bits)
+        )
+
+    print()
+    # verdict
+    cpu_peak = max([s.cpu_pkg for s in stress if s.cpu_pkg is not None], default=None)
+    gpu_peak = max([s.gpu_temp for s in stress if s.gpu_temp is not None], default=None)
+    thermal_samples = sum(
+        1 for s in stress if s.gpu_mask & GPU_THERMAL_MASK
+    )
+    issues = []
+    if thr_ms > 500:
+        issues.append(f"CPU throttled for {thr_ms / 1000:.1f}s")
+    if thermal_samples:
+        issues.append(f"GPU thermal slowdown in {thermal_samples} samples")
+    if aborted:
+        issues.insert(0, f"aborted at safety limit ({aborted})")
+    elif interrupted:
+        issues.insert(0, "interrupted by user")
+
+    if issues:
+        print("  Verdict      " + " · ".join(issues) + " — cooling is the limit.")
+    else:
+        margin = None
+        candidates = []
+        if cpu_peak is not None:
+            candidates.append(args.max_cpu - cpu_peak)
+        if gpu_peak is not None:
+            candidates.append(args.max_gpu - gpu_peak)
+        if candidates:
+            margin = min(candidates)
+        verdict = "no thermal throttling"
+        if margin is not None:
+            verdict += f" — {margin:.0f}°C headroom to the safety limit"
+        print(f"  Verdict      {verdict}.")
+
+    if gpu_note:
+        print(f"  Note         GPU burn-in stopped early: {gpu_note}")
+    if not sensors.rapl_path:
+        print("  Note         CPU power needs root (sudo) — RAPL is root-only.")
+
+    print(f"  CSV          {csv_path}")
+    print("═" * width)
+
+
+def cpu_model() -> str:
+    txt = _read("/proc/cpuinfo") or ""
+    for line in txt.splitlines():
+        if line.startswith("model name"):
+            return line.split(":", 1)[1].strip()
+    return platform.processor() or "CPU"
+
+
+def machine_model() -> str:
+    return _read("/sys/class/dmi/id/product_name") or "laptop"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# main run
+# ─────────────────────────────────────────────────────────────────────────────
+
+def sample_phase(
+    sensors: Sensors,
+    printer: Printer,
+    csvlog: CsvLog,
+    samples: list[Sample],
+    phase: str,
+    seconds: float,
+    interval: float,
+    stop: threading.Event,
+    limits: tuple[float, float],
+    gpu_worker: Optional[GpuWorker],
+    args,
+) -> Optional[str]:
+    """Sample for `seconds`; returns an abort reason if a limit was crossed."""
+    start = time.monotonic()
+    next_tick = start
+    over = 0
+    abort: Optional[str] = None
+    gpu_warned = False
+
+    while True:
+        now = time.monotonic()
+        elapsed = now - start
+        if elapsed >= seconds or stop.is_set():
+            break
+
+        if gpu_worker is not None and not gpu_worker.alive() and not gpu_warned:
+            gpu_worker.stop()
+            detail = f" ({gpu_worker.error})" if gpu_worker.error else ""
+            print(
+                printer.paint(
+                    f"! GPU worker stopped{detail} — continuing CPU-only", "1;33"
+                ),
+                flush=True,
+            )
+            gpu_warned = True
+            gpu_worker = None
+
+        s = sensors.sample(phase, elapsed)
+        samples.append(s)
+        csvlog.write(s)
+        printer.sample(s, *limits)
+
+        hot_cpu = s.cpu_pkg is not None and s.cpu_pkg >= args.max_cpu
+        hot_gpu = s.gpu_temp is not None and s.gpu_temp >= args.max_gpu
+        if phase == "stress" and (hot_cpu or hot_gpu):
+            over += 1
+            if over >= 2:
+                abort = (
+                    f"CPU {s.cpu_pkg:.0f}°C" if hot_cpu else f"GPU {s.gpu_temp:.0f}°C"
+                )
+                print(
+                    printer.paint(
+                        f"! safety limit reached ({abort}) — stopping stress", "1;31"
+                    ),
+                    flush=True,
+                )
+                break
+        else:
+            over = 0
+
+        next_tick += interval
+        delay = next_tick - time.monotonic()
+        if delay > 0:
+            stop.wait(delay)
+        else:
+            next_tick = time.monotonic()
+
+    return abort
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = parse_args(argv)
+    if args.gpu_worker is not None:
+        return gpu_worker_main(args.gpu_worker)
+
+    if args.duration <= 0:
+        print("thermal-test: --duration must be > 0", file=sys.stderr)
+        return 2
+    if not (0.2 <= args.interval <= 5.0):
+        print("thermal-test: --interval must be 0.2–5.0 s", file=sys.stderr)
+        return 2
+    if args.max_cpu <= 60 or args.max_gpu <= 60:
+        print("thermal-test: safety limits look too low", file=sys.stderr)
+        return 2
+
+    want_cpu = args.mode in ("cpu", "both")
+    want_gpu = args.mode in ("gpu", "both")
+
+    sensors = Sensors(want_gpu=want_gpu)
+    if want_gpu and not sensors.gpu_available:
+        if args.mode == "gpu":
+            print("thermal-test: no NVIDIA GPU / nvidia-smi found", file=sys.stderr)
+            return 2
+        print("thermal-test: nvidia-smi unavailable — falling back to CPU-only", file=sys.stderr)
+        want_gpu = False
+
+    if not sensors.pkg_temp and not sensors.core_temps:
+        print("thermal-test: no CPU temperature sensor (coretemp) found", file=sys.stderr)
+        return 2
+
+    if args.dry_run:
+        print_dry_run(sensors, args, want_cpu, want_gpu)
+        return 0
+
+    if want_cpu and not shutil.which("stress"):
+        print("thermal-test: stress(1) is required for the CPU load (pacman -S stress)", file=sys.stderr)
+        return 2
+
+    # AC power check
+    ac = sensors.ac_online()
+    batt = sensors.battery_percent()
+    if ac is False and not args.force:
+        print(
+            "thermal-test: running on battery — firmware will power-limit the CPU/GPU.\n"
+            "             plug in the charger, or use --force to run anyway.",
+            file=sys.stderr,
+        )
+        return 2
+
+    csv_path = args.csv or f"/tmp/thermal-test-{datetime.now():%Y%m%d-%H%M%S}.csv"
+    lock = RunLock()
+
+    total = args.idle + args.duration + args.cooldown
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print(
+                "thermal-test: refusing to start without --yes on a non-interactive shell",
+                file=sys.stderr,
+            )
+            return 2
+        print(
+            f"Thermal stress test: {_dur(args.duration)} of {args.mode.upper()} load."
+        )
+        print("The laptop will get hot and the fans will run at full speed.")
+        print(f"Safety abort at CPU {args.max_cpu:.0f}°C / GPU {args.max_gpu:.0f}°C.")
+        print(f"Total time about {_dur(total)}. Continue? [y/N] ", end="", flush=True)
+        if input().strip().lower() not in ("y", "yes"):
+            print("aborted.")
+            return 0
+
+    profile = PowerProfile(enabled=not args.no_profile)
+    stop = threading.Event()
+
+    def on_signal(signum, _frame):
+        stop.set()
+
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)
+
+    samples: list[Sample] = []
+    csvlog = CsvLog(csv_path)
+    printer = Printer(color=sys.stdout.isatty() and os.environ.get("NO_COLOR") is None)
+    cpu_stress: Optional[Child] = None
+    gpu_worker: Optional[GpuWorker] = None
+    thr_start: Optional[tuple[int, int]] = None
+    thr_end: Optional[tuple[int, int]] = None
+    aborted: Optional[str] = None
+    interrupted = False
+    gpu_note: Optional[str] = None
+
+    try:
+        print()
+        print(f"thermal-test {VERSION} · {machine_model()} · {cpu_model()}")
+        if sensors.gpu_name:
+            print(f"GPU {sensors.gpu_name}")
+        print(
+            f"mode {args.mode} · {_dur(args.duration)} stress"
+            + (f" · {_dur(args.idle)} idle" if args.idle else "")
+            + (f" · {_dur(args.cooldown)} cooldown" if args.cooldown else "")
+        )
+        print(
+            f"safety CPU {args.max_cpu:.0f}°C / GPU {args.max_gpu:.0f}°C · "
+            f"CSV {csv_path}"
+        )
+        print(f"power {'AC' if ac else ('battery' if ac is False else 'unknown')}"
+              + (f" · battery {batt}%" if batt is not None else ""))
+
+        load1 = os.getloadavg()[0]
+        nthreads = len(os.sched_getaffinity(0))
+        if load1 > max(1.0, nthreads * 0.2):
+            print(
+                printer.paint(
+                    f"! system load {load1:.1f} — close other apps for clean results",
+                    "1;33",
+                ),
+                flush=True,
+            )
+        print()
+
+        if profile.boost():
+            profile.changed = True
+            print(printer.paint("▶ power profile: performance", "1;36"), flush=True)
+
+        # idle baseline
+        if args.idle > 0:
+            printer.banner(f"idle baseline · {_dur(args.idle)}")
+            sample_phase(
+                sensors, printer, csvlog, samples, "idle", args.idle,
+                args.interval, stop, (args.max_cpu, args.max_gpu), None, args,
+            )
+
+        if stop.is_set():
+            interrupted = True
+        else:
+            # start stressors
+            cpu_threads = len(os.sched_getaffinity(0))
+            if want_gpu:
+                try:
+                    gpu_worker = GpuWorker(os.path.realpath(__file__))
+                except RuntimeError as exc:
+                    print(
+                        printer.paint(f"! GPU burn-in failed: {exc}", "1;33"),
+                        flush=True,
+                    )
+                    if args.mode == "gpu":
+                        raise
+                    gpu_note = str(exc).splitlines()[0]
+                    gpu_worker = None
+            if want_cpu:
+                cpu_stress = Child(
+                    ["stress", "--cpu", str(cpu_threads), "--quiet"], "cpu"
+                )
+
+            thr_start = sensors.cpu_throttle_snapshot()
+            label = {
+                "cpu": f"CPU stress · {cpu_threads} threads",
+                "gpu": "GPU burn-in · OpenCL FMA",
+                "both": f"CPU+GPU stress · {cpu_threads} threads + OpenCL",
+            }[args.mode]
+            printer.banner(f"{label} · {_dur(args.duration)}")
+            if args.mode == "both" and gpu_worker is None:
+                print(printer.paint("  (GPU unavailable — running CPU only)", "33"))
+
+            aborted = sample_phase(
+                sensors, printer, csvlog, samples, "stress", args.duration,
+                args.interval, stop, (args.max_cpu, args.max_gpu), gpu_worker, args,
+            )
+            thr_end = sensors.cpu_throttle_snapshot()
+            if gpu_worker is not None and not gpu_worker.alive():
+                gpu_note = gpu_worker.error or "worker exited unexpectedly"
+
+            for child in (cpu_stress, gpu_worker):
+                if child is not None:
+                    child.stop()
+            cpu_stress = gpu_worker = None
+
+            if stop.is_set() and aborted is None:
+                interrupted = True
+
+            if aborted is None and not interrupted and args.cooldown > 0:
+                printer.banner(f"cooldown · {_dur(args.cooldown)}")
+                sample_phase(
+                    sensors, printer, csvlog, samples, "cooldown", args.cooldown,
+                    args.interval, stop, (args.max_cpu, args.max_gpu), None, args,
+                )
+    except Exception:
+        if args.verbose:
+            traceback.print_exc()
+        else:
+            print(f"thermal-test: {sys.exc_info()[1]}", file=sys.stderr)
+        return 1
+    finally:
+        for child in (cpu_stress, gpu_worker):
+            if child is not None:
+                child.stop()
+        profile.restore()
+        csvlog.close()
+        # keep the lock object referenced until here
+        _ = lock
+
+    print_summary(
+        samples, args, sensors, profile, csv_path,
+        thr_start, thr_end, aborted, interrupted, gpu_note,
+    )
+
+    if aborted:
+        return 3
+    if interrupted:
+        return 130
+    return 0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# dry run / CLI
+# ─────────────────────────────────────────────────────────────────────────────
+
+def print_dry_run(sensors: Sensors, args, want_cpu: bool, want_gpu: bool):
+    print(f"thermal-test {VERSION} — dry run (nothing will be stressed)")
+    print(f"  machine      {machine_model()}")
+    print(f"  cpu          {cpu_model()}")
+    print(f"  threads      {len(sensors.freq_paths) or os.cpu_count() or '?'}")
+    print(f"  package temp {'yes' if sensors.pkg_temp else 'missing'}")
+    print(f"  core temps   {len(sensors.core_temps)} channel(s)")
+    print(f"  tjmax        {_fmt(sensors.tjmax, '.0f', '°C')}")
+    print(f"  fans         {len(sensors.fans)} channel(s)")
+    print(f"  nvme         {'yes' if sensors.nvme_temp else 'no'}")
+    print(f"  cpu power    {'yes' if sensors.rapl_path else 'no (run with sudo)'}")
+    print(f"  gpu          {sensors.gpu_name or 'not found'}")
+    ac = sensors.ac_online()
+    print(f"  ac power     {'yes' if ac else ('no' if ac is False else 'unknown')}")
+    print(f"  battery      {sensors.battery_percent() or '?'}%")
+    print(f"  profile      {_run(['powerprofilesctl', 'get']) or 'n/a'}")
+    print(f"  stress(1)    {'yes' if shutil.which('stress') else 'MISSING'}")
+    print(
+        "  plan         "
+        + ", ".join(
+            x for x in (
+                f"idle {_dur(args.idle)}" if args.idle else "",
+                f"{args.mode} {_dur(args.duration)}",
+                f"cooldown {_dur(args.cooldown)}" if args.cooldown else "",
+            ) if x
+        )
+    )
+    print(f"  safety       CPU {args.max_cpu:.0f}°C / GPU {args.max_gpu:.0f}°C")
+
+
+def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(
+        prog="thermal-test",
+        description="CPU/GPU thermal stress test with live temps and a summary.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "examples:\n"
+            "  thermal-test                     combined test, 5 min stress\n"
+            "  thermal-test -m cpu -d 600       CPU only, 10 min\n"
+            "  thermal-test -m gpu -d 120       GPU only, 2 min\n"
+            "  thermal-test --idle 30 -d 300    longer idle baseline\n"
+            "  thermal-test --dry-run           show sensors, run nothing\n"
+            "\n"
+            "run on AC power; CPU power (W) needs sudo.\n"
+        ),
+    )
+    p.add_argument("-m", "--mode", choices=("cpu", "gpu", "both"), default="both",
+                   help="what to stress (default: both)")
+    p.add_argument("-d", "--duration", type=float, default=DEFAULT_DURATION,
+                   help=f"stress duration in seconds (default: {DEFAULT_DURATION})")
+    p.add_argument("--idle", type=float, default=DEFAULT_IDLE,
+                   help=f"idle baseline before stress (default: {DEFAULT_IDLE})")
+    p.add_argument("--cooldown", type=float, default=DEFAULT_COOLDOWN,
+                   help=f"cooldown sampling after stress (default: {DEFAULT_COOLDOWN})")
+    p.add_argument("-i", "--interval", type=float, default=SAMPLE_INTERVAL,
+                   help=f"sample interval in seconds (default: {SAMPLE_INTERVAL})")
+    p.add_argument("--max-cpu", type=float, default=DEFAULT_MAX_CPU,
+                   help=f"abort above this CPU temp (default: {DEFAULT_MAX_CPU:.0f})")
+    p.add_argument("--max-gpu", type=float, default=DEFAULT_MAX_GPU,
+                   help=f"abort above this GPU temp (default: {DEFAULT_MAX_GPU:.0f})")
+    p.add_argument("--csv", metavar="PATH", help="CSV output path (default: /tmp/thermal-test-<time>.csv)")
+    p.add_argument("--no-profile", action="store_true",
+                   help="don't switch power-profiles-daemon to performance")
+    p.add_argument("--force", action="store_true", help="allow running on battery")
+    p.add_argument("-y", "--yes", action="store_true", help="skip the confirmation prompt")
+    p.add_argument("--dry-run", action="store_true", help="show detected sensors and exit")
+    p.add_argument("-v", "--verbose", action="store_true", help="show tracebacks")
+    p.add_argument("--version", action="version", version=f"thermal-test {VERSION}")
+    p.add_argument("--gpu-worker", type=int, default=None, help=argparse.SUPPRESS)
+    return p.parse_args(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
