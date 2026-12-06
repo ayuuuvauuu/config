@@ -1205,6 +1205,92 @@ StandardError=null
 The resume check still runs — if a hibernation image exists, it resumes; if not, it exits silently.
 
 ---
+
+## Btrfs & Snapshots — disk usage cleanup
+
+Root `/` is btrfs on `/dev/nvme0n1p7` (`subvol=/@`, plus `@root @srv @cache @tmp @log`); `/home` is a **separate btrfs** on `/dev/nvme0n1p5` (`subvolid=5`). Both mount `compress=zstd:1,ssd,discard=async,noatime`. Snapshots live in `/.snapshots`; there is **no `btrfs cleanup` command** — cleanup means deleting data/snapshots, pruning caches, TRIM, and (only rarely) balance.
+
+**Snapshot policy: manual only.** `/etc/snapper/configs/root`: `TIMELINE_CREATE="no"`, `NUMBER_LIMIT="20"`, `NUMBER_LIMIT_IMPORTANT="15"`, `EMPTY_PRE_POST_CLEANUP="yes"`, `EMPTY_PRE_POST_MIN_AGE="1800"`. Automatic per-pacman pre/post snapshots are off via `/etc/snap-pac.ini` (`[root] snapshot = false`; `SNAPPER_CONFIGS="root"` in `/etc/conf.d/snapper`). Manual snapshot: `sudo snapper -c root create -d "before X" && sudo limine-snapper-sync`.
+
+### Safe cleanup (no side effects beyond the deleted, rebuildable data)
+
+```bash
+df -h / /home
+sudo btrfs filesystem usage /
+
+# 1. snapshots — biggest win; only unique extents are freed
+sudo snapper -c root list
+sudo snapper -c root cleanup number          # prune to NUMBER_LIMIT=20 (min age 30 min)
+sudo snapper -c root cleanup empty-pre-post  # drop empty pre/post pairs
+# targeted (review `list` first):
+# sudo snapper -c root delete --sync <N> [<N>...]
+sudo btrfs subvolume sync /                  # wait for async subvolume deletion
+
+# 2. package cache — /var/cache is @cache subvol
+sudo paccache -rk2                           # keep last 2 versions per package
+sudo paccache -ruk0                          # drop cache of uninstalled packages
+
+# 3. logs — /var/log is @log subvol
+sudo journalctl --vacuum-size=200M
+
+# 4. SSD TRIM (fstrim.timer already weekly; discard=async also active)
+sudo fstrim -a
+
+# 5. re-measure
+sudo btrfs filesystem usage /
+```
+
+These never touch mounted subvolumes, chunk layout, or config. Do **not** `rm` inside `/.snapshots`, `btrfs subvolume delete` `/@` / `@root` / etc., or `btrfs check --repair` on a mounted fs.
+
+### Reading `btrfs filesystem usage /`
+
+| Field | Meaning |
+|---|---|
+| `Device size` | raw size of the partition(s) |
+| `Device allocated` | raw space already carved into chunks = data + metadata (DUP ×2) + system (DUP ×2) |
+| `Device unallocated` | raw space not yet assigned to any chunk; btrfs grows chunks from here on demand |
+| `Device missing` / `Device slack` | absent devices / unusable alignment leftovers (0 on single device) |
+| `Used` | physically occupied space, including the DUP metadata copy |
+| `Free (estimated)` / `(min: …)` | writable data estimate; `min` is the pessimistic guarantee |
+| `Free (statfs, df)` | what `df -h` reports |
+| `Data ratio` / `Metadata ratio` | copies per extent: `1.00` = single, `2.00` = DUP |
+| `Global reserve` | metadata reserved for critical ops when nearly full |
+| `Data,single: Size/Used (%)` | data chunks allocated / actually used inside them — this % is *chunk fullness*, not disk fullness |
+| `Metadata,DUP: Size/Used` + device bytes | metadata chunks (logical / used) and the raw space they take (DUP → ×2) |
+| `Unallocated:` | same as `Device unallocated`, per device |
+
+### `btrfs balance -dusage=50` — what it does, when to use it
+
+`btrfs balance` **relocates used blocks inside block groups (chunks)**, packing them together and freeing any chunk that becomes empty back to `Device unallocated`. With a usage filter it only processes chunks below a threshold:
+
+- `-dusage=50` — only **data** chunks that are **less than 50% full**.
+- `-musage=50` — same for **metadata**; `-usage` is the legacy alias for both.
+- Effect: `Device allocated` ↓, `Device unallocated` ↑, layout compacted.
+- It does **not** recompress or delete anything, and it does **not** directly raise `df` free space — `df` already counts free space inside allocated chunks. Its purpose is avoiding ENOSPC when `Device unallocated` is exhausted while chunks are half-empty.
+- Run only after deletes, when `Device unallocated` is near zero and `Data,single Used(%)` is low:
+
+```bash
+sudo btrfs balance start -dusage=50 /   # raise to 80 and repeat if needed
+sudo btrfs balance status /
+sudo btrfs balance cancel /             # abort
+```
+
+Never run unfiltered `sudo btrfs balance start /`, never `-dusage=100`, and never `btrfs filesystem defragment -r /` (breaks CoW sharing with snapshots and can increase usage; defrag single files only, never `/.snapshots`). On this laptop: 30 GiB root, `Device unallocated ≈ 15 GiB` → balance not needed.
+
+### Automatic cleanup already in place
+
+| Mechanism | Schedule | Does |
+|---|---|---|
+| `snapper-cleanup.timer` | hourly (`OnBootSec=10m`, then every 1h) | `snapper cleanup` per config (`number` + `empty-pre-post`), then `limine-snapper-sync` |
+| `fstrim.timer` | weekly | TRIM both btrfs disks |
+| `discard=async` mount option | continuous | async discard on free |
+| `snapper-timeline`, `snapper-boot`, `snapper-backup` timers | disabled | no automatic snapshot creation |
+| `btrfs-scrub@.timer` | disabled | manual integrity check: `sudo btrfs scrub start /` (`sudo btrfs scrub status /`) |
+| btrfs balance / btrfsmaintenance | not scheduled | manual only (see above) |
+
+Deleting snapshots is asynchronous — after `snapper delete`, run `sudo btrfs subvolume sync /` before re-measuring. Space is only returned for extents not shared with other snapshots.
+
+---
 ## Shutdown
 
 ### nvidia-persistenced — 10s+ delay fix

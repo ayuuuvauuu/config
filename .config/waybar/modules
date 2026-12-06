@@ -577,7 +577,7 @@
 	"return-type": "json",
 	"max-length": 60,
 	"exec": "playerctl --all-players metadata --format '{\"text\": \"{{markup_escape(title)}} ~ {{artist}}\", \"tooltip\": \"{{playerName}} : {{markup_escape(title)}}\", \"alt\": \"{{status}}\", \"class\": \"{{status}}\", \"playerName\": \"{{playerName}}\", \"url\": \"{{xesam:url}}\"}' -F 2>/dev/null | jq --unbuffered -c 'select(.playerName == \"cmus\" or .playerName == \"spotify\" or (.url | test(\"music[.]youtube[.]com|open[.]spotify[.]com|soundcloud[.]com|bandcamp[.]com\"; \"i\"))) | del(.playerName, .url)'",
-"on-click-middle": "playerctl play-pause",
+"on-click-middle": "~/.local/bin/playerctl.sh play-pause",
 	"scroll-step": 5.0,
 	"on-scroll-down": "~/.local/bin/playerctl.sh next",
     "on-click": "~/.local/bin/playerctl.sh pause",
@@ -743,5 +743,17 @@
 	"on-click": "~/.config/rofi/scripts/powermenu_t1",
 	"interval": 86400, // once every day
 	"tooltip": false,
+},
+
+// Average CPU temperature across online physical cores.
+// Same calculation as auto-cpufreq (SystemInfo.avg_temp), read straight from
+// /sys/class/hwmon — NOT parsed from auto-cpufreq output. Minimal: one tiny
+// sh process per tick reading a handful of sysfs files; no daemon, no psutil.
+"custom/cpu-temp-avg": {
+	"exec": "~/.local/bin/cpu-temp-avg",
+	"interval": 5,             // seconds; temps don't move faster. Raise to save CPU/battery.
+	"format": "{}°C",          // script prints integer C, same as auto-cpufreq avg_temp()
+	"tooltip": false,
+	"on-click-right": "st -e sh -c 'printf \"\\033]0;nvtop\\007\"; exec nvtop'"
 },
 }

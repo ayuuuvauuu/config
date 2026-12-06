@@ -1,0 +1,151 @@
+#!/bin/sh
+# cpu-temp-avg — minimal average CPU temperature for a waybar custom module.
+#
+# Replicates auto-cpufreq's calculation (SystemInfo.cpu_temperature_snapshot()
+# / SystemInfo.avg_temp() in auto_cpufreq/modules/system_info.py), reading the
+# kernel hwmon sysfs files directly. Does NOT run auto-cpufreq, does NOT parse
+# its output, no psutil, no subprocesses, no polling loop. Prints degrees-C
+# with one decimal place, rounded to nearest 0.1 C (0.0 if no sensor readable).
+#
+# Sensor priority (same order as auto-cpufreq, CPU_TEMP_SENSOR_PRIORITY in
+# auto_cpufreq/globals.py = ("coretemp", "acpitz", "k10temp", "zenpower")):
+#   1. coretemp "Core N" entries, averaged over distinct physical cores that
+#      are online (matched via /sys/.../cpuX/topology/core_id); "Package id 0"
+#      is excluded in this branch. Falls back to averaging every positive
+#      reading in the coretemp group if no Core N match is found.
+#   2. any sensor whose label contains "CPU" or "Tctl" (positive) -> its value
+#   3. acpitz, then k10temp, then zenpower: average of positive readings
+# Readings <= 0 or unreadable are skipped. Temperatures are integer
+# millidegrees C in sysfs; averaging is done in integer milli-units.
+#
+# Env overrides (mainly for testing): HWMON_ROOT, CPU_ROOT.
+
+set -u
+
+HWMON_ROOT=${HWMON_ROOT:-/sys/class/hwmon}
+CPU_ROOT=${CPU_ROOT:-/sys/devices/system/cpu}
+
+# read_file PATH -> prints first line, stripped; empty + false if unreadable
+read_file() {
+    [ -r "$1" ] || return 1
+    IFS= read -r _v < "$1" || [ -n "${_v:-}" ] || return 1
+    printf '%s' "$_v"
+}
+
+# hwmon_named NAME -> prints hwmon dir whose `name` file equals NAME
+hwmon_named() {
+    for _d in "$HWMON_ROOT"/hwmon*; do
+        [ -d "$_d" ] || continue
+        _n=$(read_file "$_d/name") || continue
+        [ "$_n" = "$1" ] && { printf '%s' "$_d"; return 0; }
+    done
+    return 1
+}
+
+# online_cpus -> space-separated list of online logical CPU ids
+online_cpus() {
+    _out=
+    _line=$(read_file "$CPU_ROOT/online") || { printf '%s' "$_out"; return; }
+    _oldifs=$IFS
+    IFS=,
+    # shellcheck disable=SC2086
+    set -- $_line
+    IFS=$_oldifs
+    for _part in "$@"; do
+        case $_part in
+            *-*)
+                _a=${_part%-*}; _b=${_part#*-}
+                case $_a$_b in *[!0-9]*|'') continue ;; esac
+                while [ "$_a" -le "$_b" ]; do _out="$_out $_a"; _a=$((_a + 1)); done
+                ;;
+            *[!0-9]*|'') ;;
+            *) _out="$_out $_part" ;;
+        esac
+    done
+    printf '%s' "${_out# }"
+}
+
+# positive MILLI -> true if integer millidegree value > 0
+positive() { case $1 in ''|*[!0-9-]*|-*) return 1 ;; esac; [ "$1" -gt 0 ]; }
+
+ONLINE=$(online_cpus)
+# If `online` is unreadable ONLINE stays empty; like auto-cpufreq with ids=[],
+# the per-core match is skipped and we average every positive coretemp reading.
+
+emit() {
+    # Convert total millidegrees / samples to C, rounded to one decimal.
+    # POSIX integer arithmetic only; no external processes.
+    _tenths=$(( (_sum + _n * 50) / (_n * 100) ))
+    printf '%d.%d\n' "$(( _tenths / 10 ))" "$(( _tenths % 10 ))"
+    exit 0
+}
+
+# ---- 1. coretemp ------------------------------------------------------------
+_ct=$(hwmon_named coretemp) || _ct=
+if [ -n "$_ct" ]; then
+    # 1a. per-physical-core "Core N" sensors, online-matched, distinct
+    _sum=0; _n=0; _seen=
+    for _f in "$_ct"/temp*_input; do
+        [ -e "$_f" ] || continue
+        _base=${_f%_input}
+        _lbl=$(read_file "${_base}_label") || continue
+        case $_lbl in
+            Core\ *) _core=${_lbl#Core } ;;
+            *) continue ;;
+        esac
+        _core=${_core%"${_core##*[![:space:]]}"}          # rstrip
+        case $_core in ''|*[!0-9]*) continue ;; esac
+        case " $_seen " in *" $_core "*) continue ;; esac # distinct core ids
+        _v=$(read_file "$_f") || continue
+        positive "$_v" || continue
+        _match=0
+        for _cpu in $ONLINE; do
+            _cid=$(read_file "$CPU_ROOT/cpu$_cpu/topology/core_id") || continue
+            [ "$_cid" = "$_core" ] && { _match=1; break; }
+        done
+        [ "$_match" = 1 ] || continue
+        _seen="$_seen $_core"
+        _sum=$((_sum + _v)); _n=$((_n + 1))
+    done
+    [ "$_n" -gt 0 ] && emit
+
+    # 1b. fallback: average every positive reading in coretemp
+    _sum=0; _n=0
+    for _f in "$_ct"/temp*_input; do
+        [ -e "$_f" ] || continue
+        _v=$(read_file "$_f") || continue
+        positive "$_v" || continue
+        _sum=$((_sum + _v)); _n=$((_n + 1))
+    done
+    [ "$_n" -gt 0 ] && emit
+fi
+
+# ---- 2. any label containing "CPU" or "Tctl" -------------------------------
+for _d in "$HWMON_ROOT"/hwmon*; do
+    [ -d "$_d" ] || continue
+    for _f in "$_d"/temp*_input; do
+        [ -e "$_f" ] || continue
+        _base=${_f%_input}
+        _lbl=$(read_file "${_base}_label") || _lbl=
+        case $_lbl in *CPU*|*Tctl*) ;; *) continue ;; esac
+        _v=$(read_file "$_f") || continue
+        positive "$_v" || continue
+        _tenths=$(( (_v + 50) / 100 ))
+        printf '%d.%d\n' "$(( _tenths / 10 ))" "$(( _tenths % 10 ))"; exit 0
+    done
+done
+
+# ---- 3. acpitz -> k10temp -> zenpower: average positive readings -----------
+for _name in acpitz k10temp zenpower; do
+    _d=$(hwmon_named "$_name") || continue
+    _sum=0; _n=0
+    for _f in "$_d"/temp*_input; do
+        [ -e "$_f" ] || continue
+        _v=$(read_file "$_f") || continue
+        positive "$_v" || continue
+        _sum=$((_sum + _v)); _n=$((_n + 1))
+    done
+    [ "$_n" -gt 0 ] && emit
+done
+
+printf '0.0\n'   # no sensor

@@ -15,6 +15,7 @@
  "modules-left": [
  	"sway/workspaces",
  	"temperature",
+ 	"custom/cpu-temp-avg",
  	"custom/separator#blank", 
  	"cpu",
  	"custom/separator#blank", 
@@ -25,8 +26,8 @@
  
  "modules-center": [
 // 	"custom/notifications",
- 	"clock",
- 	"custom/lock"
+ 	"clock"
+// 	"custom/lock"
  	], 
  
  "modules-right": [
