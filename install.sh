@@ -14,6 +14,8 @@ core=(
     # apps / utils
     zbar
     htop
+    tumbler ffmpegthumbnailer poppler-glib libgsf freetype2
+
     nvtop
     dysk
     cava

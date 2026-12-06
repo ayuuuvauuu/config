@@ -75,6 +75,8 @@ Notes/bitsat
 !.config/mpv/
 !.config/mpv/**
 !.config/mouseless/
+!.config/tumbler/
+!.config/tumbler/**
 !.config/mouseless/**
 !.config/mako/
 !.config/mako/**

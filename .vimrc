@@ -49,3 +49,4 @@ vnoremap <leader>y y
 
 " Insert system clipboard below cursor (timeout guards against dead owners)
 nnoremap <leader>p :put=system('timeout 2 wl-paste --no-newline 2>/dev/null')<CR>
+set display+=lastline

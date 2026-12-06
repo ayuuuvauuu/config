@@ -70,7 +70,9 @@ bindsym --to-code $Mod+e            exec $editor
 bindsym --to-code $Mod+a            exec emacsclient -c
 bindsym --to-code $Mod+t            exec GTK_THEME=Adwaita:dark $filemanager
 bindsym --to-code $Mod+b            exec ~/.config/sway/scripts/sway-firefox-redirect.sh
-bindsym --to-code $Mod+Shift+n exec ~/.config/sway/scripts/notif-panel.sh --panel
+bindsym --to-code $Mod+Shift+n      exec ~/.config/sway/scripts/notif-panel.sh --panel
+bindsym --to-code $Mod+Shift+p      exec pavucontrol
+
 
 # Exit sway (default way to log you out of your Wayland session)
 bindsym --to-code $Mod+Shift+e exec swaynag -t warning -m 'You pressed the exit shortcut. Do you really want to exit sway? This will end your Wayland session.' -b 'Yes, exit sway' 'swaymsg exit'

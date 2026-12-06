@@ -1,3 +1,2 @@
-XKB_DEFAULT_OPTIONS=caps:swapescape
 XKB_DEFAULT_LAYOUT=us,ru
 WLR_DRM_DEVICES=/dev/dri/card1:/dev/dri/card0

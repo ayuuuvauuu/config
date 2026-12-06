@@ -22,6 +22,3 @@ exec --no-startup-id sh -c 'sleep 2; command -v autotiling-rs >/dev/null 2>&1 &&
 exec --no-startup-id sh -c 'sleep 3;   exec wl-paste --watch cliphist store'
 
 exec_always --no-startup-id ~/.config/sway/scripts/previous-focus.sh --daemon
-# Xwayland inherits XKB_DEFAULT_* from sway's env; setxkbmap here only adds
-# xkbcomp warnings. Re-enable only if X11 apps need a different keymap.
-exec_always --no-startup-id sh -c 'sleep 3; setxkbmap -layout us,ru -option caps:swapescape'

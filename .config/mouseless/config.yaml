@@ -26,6 +26,8 @@ layers:
   bindings:
     # when a is held activate mouse layer
     leftalt : tap-hold leftalt; toggle-layer mouse; 500
+    esc: capslock
+    capslock: esc
 # a layer for mouse movement
 - name: mouse
   # when true, keys that are not mapped keep their original meaning
@@ -46,6 +48,7 @@ layers:
     x: scroll down
     a: speed 3
     capslock: speed 0.2
+    e: speed 0.05
     f: button left
     d: button middle
     s: button right

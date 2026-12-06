@@ -8,7 +8,7 @@ case "$ACTION" in
 esac
 
 # Allowed music services
-ALLOWED_URL='(open[.]spotify[.]com|music[.]youtube[.]com|soundcloud[.]com|bandcamp[.]com)'
+ALLOWED_URL='(open[.]spotify[.]com|spotify[.]com|music[.]youtube[.]com|soundcloud[.]com|bandcamp[.]com)'
 
 # Check available MPRIS players
 while IFS= read -r player; do
@@ -22,7 +22,7 @@ while IFS= read -r player; do
             ;;
 
         # Supported browser players
-        firefox|firefox.*|chrome|chrome.*|chromium|chromium.*)
+        firefox|firefox.*|zen|zen.*|chrome|chrome.*|chromium|chromium.*)
             url=$(playerctl --player="$player" metadata xesam:url 2>/dev/null)
 
             if [[ "$url" =~ $ALLOWED_URL ]]; then
