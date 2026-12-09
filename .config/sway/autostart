@@ -20,5 +20,5 @@ exec --no-startup-id sh -c 'sleep 1;   exec nm-applet'
 exec --no-startup-id sh -c 'sleep 2; python -c "import i3ipc" 2>/dev/null && exec python ~/.config/sway/sway-contrib/inactive-windows-transparency.py'
 exec --no-startup-id sh -c 'sleep 2; command -v autotiling-rs >/dev/null 2>&1 && exec autotiling-rs'
 exec --no-startup-id sh -c 'sleep 3;   exec wl-paste --watch cliphist store'
+exec --no-startup-id sh -c 'sleep 5; ~/.config/sway/scripts/previous-focus.sh --daemon'
 
-exec_always --no-startup-id ~/.config/sway/scripts/previous-focus.sh --daemon

@@ -275,6 +275,9 @@ Full LPMD config and explanation in the [Intel LPMD section](#intel-lpmd--p-core
 > ```
 
 ### TLP
+
+auto cpu freq disbals tlp, renable it
+
 File: `/etc/tlp.conf`
 ```
 TLP_DISABLE_DEFAULTS=1
