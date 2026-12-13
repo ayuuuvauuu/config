@@ -1,76 +1,85 @@
+# Shell behavior
 set -U fish_greeting ""
 set -g fish_key_bindings fish_vi_key_bindings
+set -gx fish_cursor_insert block
+
+# Key bindings
+bind -M insert ctrl-backspace backward-kill-path-component
+bind ctrl-backspace backward-kill-path-component
+bind -M visual ctrl-backspace backward-kill-path-component
+
+# FZF
 # set fzf_fd_opts --no-ignore
 set -gx fzf_fd_opts --hidden --no-ignore
-# theme
-set -gx theme_color_scheme terminal-dark
-bind -M insert ctrl-backspace  backward-kill-path-component
-bind ctrl-backspace backward-kill-path-component
-bind -M visual ctrl-backspace  backward-kill-path-component
 
-# hydro gruvbox colors
-set -U hydro_color_pwd 83a598
-set -U hydro_color_git b8bb26
-set -U hydro_color_prompt fabd2f
-set -U hydro_color_error fb4934
-set -U hydro_color_duration a89984
-set -U hydro_color_start fe8019
-set -gx fish_prompt_pwd_dir_length 10
-set hydro_multiline true
-set -gx theme_display_user yes
+# Environment: locale, editors, terminal
 set -gx LANG "en_US.UTF-8"
-set -gx theme_hide_hostname no
-set -gx GIT_EDITOR vim
-set -gx theme_hostname always
 set -gx EDITOR nvim
+set -gx GIT_EDITOR vim
 # set -gx RUSTC_WRAPPER "/usr/bin/sccache" use only for old pc
 set -gx TERMINAL foot
 set -gx TERM foot
-set -gx fish_cursor_insert block
 
-
-
-
-# aliases
-alias 1 'arttime --nolearn -a stars -t "You are Destained for Greatness." --ac 0 -g "7m;60m;loop4"'
-#alias 2 'arttime --nolearn -a unix -g "60m;loop10"'
+# Aliases: file listing
 alias l "eza --icons=always --git"
 alias la "eza -all --icons=always --git"
-alias ff "sway --unsupported-gpu"
+alias ll "eza -l --icons=always --git"
+alias lla "ll -A"
+
+# Aliases: editing and git
+alias nv "nvim"
+alias g git
+alias lz lazygit
+
+# Aliases: apps and tools
 alias bat "bat -p"
+# alias pdf "MESA_GL_VERSION_OVERRIDE=2.1 MESA_GLSL_VERSION_OVERRIDE=330 sioyek"
+alias pdf "sioyek"
+alias ff "sway --unsupported-gpu"
+alias gpu "__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia"
+
+# Aliases: clear screen
+alias cl "clear"
+alias c "clear"
+
+# Aliases: opencode
 alias opc "opencode"
+alias opcl "opencode session list"
+
+# Aliases: art
+alias 1 'arttime --nolearn -a stars -t "You are Destained for Greatness." --ac 0 -g "7m;60m;loop4"'
+# alias 2 'arttime --nolearn -a unix -g "60m;loop10"'
+
+# Functions: opencode
 function opcr
     opencode run -m opencode/crouton-alpha-free $argv
 end
+
 function opcs
-    opencode --mini --session $argv
+    opencode mini --session $argv
 end
-alias opcl "opencode session list"
-alias cl "clear"
-# alias pdf "MESA_GL_VERSION_OVERRIDE=2.1 MESA_GLSL_VERSION_OVERRIDE=330 sioyek"
-alias pdf "sioyek"
-alias ll "eza -l --icons=always --git"
-alias gpu "__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia"
-alias lla "ll -A"
-alias nv "nvim"
-alias c "clear"
-alias g git
-alias lz lazygit
+
+# Functions: utilities
 function nmtui
-    env NEWT_COLORS_FILE=$HOME/.config/nmtui/colors NMT_NEWT_COLORS_FILE=$HOME/.config/nmtui/colors /usr/bin/nmtui $argv
+    env NEWT_COLORS_FILE=$HOME/.config/nmtui/colors \
+        NMT_NEWT_COLORS_FILE=$HOME/.config/nmtui/colors \
+        /usr/bin/nmtui $argv
 end
 
 function t
     tmux $argv
 end
+
 function n
-	set tmp (mktemp -t "yazi-cwd.XXXXXX")
-	yazi $argv --cwd-file="$tmp"
-	if set cwd (cat -- "$tmp"); and [ -n "$cwd" ]; and [ "$cwd" != "$PWD" ]
-		cd -- "$cwd"
-	end
-	rm -f -- "$tmp"
+    set tmp (mktemp -t "yazi-cwd.XXXXXX")
+    yazi $argv --cwd-file="$tmp"
+    if set cwd (cat -- "$tmp"); and [ -n "$cwd" ]; and [ "$cwd" != "$PWD" ]
+        cd -- "$cwd"
+    end
+    rm -f -- "$tmp"
 end
+
+# PATH (order preserved)
 set -gx PATH bin $PATH
 set -U fish_user_paths /home/ayu/.cargo/bin
 set -gx PATH $HOME/.npm/bin $PATH
@@ -80,17 +89,19 @@ set -gx PATH /home/ayu/Public/zulu21.46.19-ca-jdk21.0.9-linux_x64/bin $PATH
 set -gx PATH /home/ayu/Public/gradle-9.5.1/bin $PATH
 set -gx PATH $HOME/go/bin $PATH
 set -gx PATH ~/.local/bin/ $PATH
-set -gx ANDROID_HOME /opt/android-sdk  # Or your manual path
+set -gx ANDROID_HOME /opt/android-sdk # Or your manual path
 set -gx PATH $ANDROID_HOME/bin $PATH
 set -gx PATH $ANDROID_HOME/platform-tools $PATH
+
+# Anthropic local API
 set -Ux ANTHROPIC_BASE_URL "http://localhost:8080"
 set -Ux ANTHROPIC_AUTH_TOKEN "test"
-zoxide init fish --hook pwd | source
 
-# opencode
+# Tool init
+zoxide init fish --hook pwd | source
 fish_add_path /home/ayu/.opencode/bin
 
-# pacman/paru snapshot reminder
+# Package manager: snapshot reminder before install/remove
 function __snap_remind -a name
     echo
     echo "  ┌──────────────────────────────────────────┐"
@@ -139,5 +150,5 @@ if not set -q WAYLAND_DISPLAY; and not set -q DISPLAY; and string match -q '/dev
     # ~/.config/fish/config.fish, before `exec sway`
     set -gx WLR_DRM_DEVICES /dev/dri/card1:/dev/dri/card0
     exec sway --unsupported-gpu 2>/var/tmp/sway-last.log
-    #exec sway --unsupported-gpu
+    # exec sway --unsupported-gpu
 end
