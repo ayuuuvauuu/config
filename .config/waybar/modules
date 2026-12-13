@@ -752,7 +752,15 @@
 "custom/cpu-temp-avg": {
 	"exec": "~/.local/bin/cpu-temp-avg",
 	"interval": 5,             // seconds; temps don't move faster. Raise to save CPU/battery.
-	"format": "{}°C",          // script prints integer C, same as auto-cpufreq avg_temp()
+	"format": "{}°C",          // script prints average CPU temp, rounded to one decimal
+	"tooltip": false,
+	"on-click-right": "st -e sh -c 'printf \"\\033]0;nvtop\\007\"; exec nvtop'"
+},
+
+"custom/temperature2": {
+	"exec": "~/.local/bin/cpu-temp-avg",
+	"interval": 5,             // seconds; temps don't move faster. Raise to save CPU/battery.
+	"format": "{}°C",          // script prints average CPU temp, rounded to one decimal
 	"tooltip": false,
 	"on-click-right": "st -e sh -c 'printf \"\\033]0;nvtop\\007\"; exec nvtop'"
 },

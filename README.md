@@ -219,6 +219,138 @@ git clone https://github.com/Afesant/zen-mpris-tabs
 Follow the repository's instructions to install or enable MPRIS per tab after
 cloning it. Restart Zen after changing `user.js`.
 
+### Applied: instant track changes
+
+- **Tampermonkey userscript** `~/.local/share/zen-mpris-tabs/zmt-spotify-fix.user.js`
+  **v1.3.0**, installed in both Firefox profiles (`~/.config/mozilla/firefox/gm3gso89.ayu`
+  and `wqtjtjse.pw`). It hooks `navigator.mediaSession.metadata` on `*://*/*` and fires
+  zen-mpris-tabs' `refresh` only when `title` / `artist` / `album` / `artwork` really
+  change (no timers; no refresh on duplicate assignments); it also fixes Spotify's
+  detached `<audio>/<video>` player. Needs `zen-mpris-tabs` + Tampermonkey.
+- **Waybar** `custom/playerctl` (`~/.config/waybar/modules`) already runs
+  `playerctl -F | jq`, event-driven, no polling; unchanged. Its `jq` filter shows `cmus`,
+  `spotify`, or `.url` matching `music.youtube.com`, `open.spotify.com`, `soundcloud.com`,
+  `bandcamp.com`. Verified ~150 ms track changes. Sites that set
+  `navigator.mediaSession.metadata` get an instant refresh; zen-mpris-tabs' own ~2 s
+  check remains only a fallback.
+
+#### Script source
+
+Copy this into Tampermonkey, or keep the installed copy at
+`~/.local/share/zen-mpris-tabs/zmt-spotify-fix.user.js` synced.
+
+```js
+// ==UserScript==
+// @name         zen-mpris-tabs: Spotify detached player fix
+// @namespace    local.zmt.spotify
+// @version      1.3.0
+// @description  Makes zen-mpris-tabs see Spotify's detached player and refresh only on real metadata changes, on every site
+// @match        *://*/*
+// @run-at       document-start
+// @grant        none
+// @sandbox      raw
+// ==/UserScript==
+
+// Two independent jobs:
+//
+// 1. Spotify's Encore player keeps its <video>/<audio> element detached. The
+//    element still plays, but zen-mpris-tabs ignores it because page.js
+//    requires el.isConnected.
+// 2. page.js only checks navigator.mediaSession.metadata every 2 s, so a track
+//    change can take up to ~2 s to reach MPRIS/Waybar on any site. Asking page.js
+//    for an immediate refresh when the metadata setter fires makes it ~150 ms.
+(() => {
+  'use strict';
+
+  const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  if (W.__zmtInstantMetaFix) return;
+  W.__zmtInstantMetaFix = true;
+
+  // --- 1. Spotify only: report a loaded detached media element as connected ---
+  const esSpotify = /(^|\.)spotify\.com$/i.test((W.location && W.location.hostname) || '');
+  if (esSpotify) {
+    const NodeProto = W.Node && W.Node.prototype;
+    const desc = NodeProto && Object.getOwnPropertyDescriptor(NodeProto, 'isConnected');
+    if (desc && typeof desc.get === 'function') {
+      try {
+        Object.defineProperty(NodeProto, 'isConnected', {
+          configurable: true,
+          enumerable: desc.enumerable,
+          get: function () {
+            if (desc.get.call(this)) return true;
+            try {
+              // Only fake it for media that actually has a source loaded. This is
+              // the exact case page.js drops: a detached element that is playing.
+              // Compare tagName instead of instanceof: a getter exposed to the page
+              // may see cross-compartment wrappers where instanceof fails.
+              const tag = this.tagName;
+              if (tag !== 'AUDIO' && tag !== 'VIDEO') return false;
+              return !!this.currentSrc;
+            } catch (_) {
+              return false;
+            }
+          },
+        });
+      } catch (_) {
+        // Leave the page untouched if the environment does not allow it.
+      }
+    }
+  }
+
+  // --- 2. Every site: refresh only when the metadata values really change ---
+  // page.js listens for this event and already handles the "refresh" command,
+  // so we use its own code path instead of duplicating any detection logic.
+  const SessionProto = W.MediaSession && W.MediaSession.prototype;
+  const mdDesc = SessionProto && Object.getOwnPropertyDescriptor(SessionProto, 'metadata');
+  if (!mdDesc || typeof mdDesc.set !== 'function') return;
+
+  function pedirRefresco() {
+    try {
+      W.dispatchEvent(new W.CustomEvent('zen-mpris-cmd', { detail: '{"cmd":"refresh"}' }));
+    } catch (_) {}
+  }
+
+  // Mirror what page.js actually reads: title, artist, album and the largest
+  // artwork. Duplicate assignments (same values, new object) are ignored.
+  function firma(md) {
+    if (!md) return '';
+    let art = '';
+    let mejor = -1;
+    try {
+      for (const a of md.artwork || []) {
+        const lado = parseInt(String(a.sizes || '0').split(/[x ]/)[0], 10) || 0;
+        if (lado > mejor) {
+          mejor = lado;
+          art = a.src || '';
+        }
+      }
+      return JSON.stringify([md.title || '', md.artist || '', md.album || '', art]);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  let ultimaFirma = '';
+
+  try {
+    Object.defineProperty(SessionProto, 'metadata', {
+      configurable: true,
+      enumerable: mdDesc.enumerable,
+      get: mdDesc.get,
+      set: function (valor) {
+        mdDesc.set.call(this, valor);
+        const nueva = firma(valor);
+        if (nueva === ultimaFirma) return;
+        ultimaFirma = nueva;
+        pedirRefresco();
+      },
+    });
+  } catch (_) {
+    // Leave the page untouched if the environment does not allow it.
+  }
+})();
+```
+
 ---
 # System Optimizations
 

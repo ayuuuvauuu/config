@@ -22,7 +22,7 @@ set -gx LANG "en_US.UTF-8"
 set -gx theme_hide_hostname no
 set -gx GIT_EDITOR vim
 set -gx theme_hostname always
-set -gx EDITOR vim
+set -gx EDITOR nvim
 # set -gx RUSTC_WRAPPER "/usr/bin/sccache" use only for old pc
 set -gx TERMINAL foot
 set -gx TERM foot

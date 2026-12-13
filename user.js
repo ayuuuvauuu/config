@@ -20,7 +20,8 @@
  ****************************************************************************/
 /** TRACKING PROTECTION ***/
 user_pref("browser.contentblocking.category", "strict");
-browser.tabs.unloadOnLowMemory 
+//browser.tabs.unloadOnLowMemory 
+user_pref("browser.nova.enabled", false)
 user_pref("browser.download.start_downloads_in_tmp_dir", true);
 user_pref("browser.uitour.enabled", false);
 user_pref("privacy.globalprivacycontrol.enabled", true);

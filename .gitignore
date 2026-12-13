@@ -60,6 +60,8 @@ Notes/bitsat
 
 #  ─── .config ──────────────────────────────────────────────────
 !.config/
+!.config/yazi/
+!.config/yazi/**
 !.config/fish/
 !.config/fish/**
 !.config/waybar/

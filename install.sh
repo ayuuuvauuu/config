@@ -27,7 +27,7 @@ core=(
     noto-fonts noto-fonts-cjk noto-fonts-emoji
 
     # WM / compositor
-    sway swayfx swaylock swayidle swaybg
+    swayfx swaylock swayidle swaybg
 
     # bar / launcher / notifications
     waybar rofi-wayland nwg-bar mako

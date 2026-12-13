@@ -119,6 +119,8 @@ tooltip {
 #pulseaudio-slider,
 #taskbar,
 #temperature,
+#custom-temperature2,
+#custom-cpu-temp-avg,
 #tray,
 #window,
 #wireplumber,
@@ -281,7 +283,9 @@ label:focus {
 }
 
 #keyboard-state,
-#temperature {
+#temperature,
+#custom-temperature2,
+#custom-cpu-temp-avg {
     color: @accent6;
     /* background-color: #f0932b; */
 }

@@ -14,8 +14,9 @@
  
  "modules-left": [
  	"sway/workspaces",
- 	"temperature",
- 	"custom/cpu-temp-avg",
+ 	//"temperature",
+    "custom/temperature2",
+ 	//"custom/cpu-temp-avg",   // duplicate: same cpu-temp-avg
  	"custom/separator#blank", 
  	"cpu",
  	"custom/separator#blank", 
