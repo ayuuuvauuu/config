@@ -1345,7 +1345,86 @@ The resume check still runs — if a hibernation image exists, it resumes; if no
 
 Root `/` is btrfs on `/dev/nvme0n1p7` (`subvol=/@`, plus `@root @srv @cache @tmp @log`); `/home` is a **separate btrfs** on `/dev/nvme0n1p5` (`subvolid=5`). Both mount `compress=zstd:1,ssd,discard=async,noatime`. Snapshots live in `/.snapshots`; there is **no `btrfs cleanup` command** — cleanup means deleting data/snapshots, pruning caches, TRIM, and (only rarely) balance.
 
-**Snapshot policy: manual only.** `/etc/snapper/configs/root`: `TIMELINE_CREATE="no"`, `NUMBER_LIMIT="20"`, `NUMBER_LIMIT_IMPORTANT="15"`, `EMPTY_PRE_POST_CLEANUP="yes"`, `EMPTY_PRE_POST_MIN_AGE="1800"`. Automatic per-pacman pre/post snapshots are off via `/etc/snap-pac.ini` (`[root] snapshot = false`; `SNAPPER_CONFIGS="root"` in `/etc/conf.d/snapper`). Manual snapshot: `sudo snapper -c root create -d "before X" && sudo limine-snapper-sync`.
+**Snapshot policy: manual only.** `/etc/snapper/configs/root`: `TIMELINE_CREATE="no"`, `NUMBER_LIMIT="2-50"`, `NUMBER_LIMIT_IMPORTANT="4-15"`, `EMPTY_PRE_POST_CLEANUP="yes"`, `EMPTY_PRE_POST_MIN_AGE="1800"`. Automatic per-pacman pre/post snapshots are off via `/etc/snap-pac.ini` (`[root] snapshot = false`) plus masked snap-pac hooks in `/etc/pacman.d/hooks` (see below); `SNAPPER_CONFIGS="root"` in `/etc/conf.d/snapper`. Manual snapshot: `sudo snapper -c root create -d "before X" && sudo limine-snapper-sync`.
+
+### Pacman snapshots + Limine sync — disabled (2026-12-15)
+
+`snap-pac` creates a pre/post snapshot pair on every pacman transaction, and the
+Snapper plugin runs `limine-snapper-sync` after each snapshot, rewriting
+`/boot/limine.conf`. On 2026-12-13 a `snap-pac` reinstall reset
+`/etc/snap-pac.ini` to the package default, silently re-enabling this
+(snapshots 34–40; two Limine writes per transaction). It is now disabled in
+three layers.
+
+**1. Mask the pacman hooks in `/etc`.** Hooks in `/etc/pacman.d/hooks` override
+the package-owned copies in `/usr/share/libalpm/hooks`, so `snap-pac` updates
+cannot re-enable them:
+
+```bash
+sudo mkdir -p /etc/pacman.d/hooks
+sudo ln -sf /dev/null /etc/pacman.d/hooks/05-snap-pac-pre.hook
+sudo ln -sf /dev/null /etc/pacman.d/hooks/zz-snap-pac-post.hook
+```
+
+**2. Set the config false and keep it user-modified.** Because the file no
+longer matches the package checksum, future `snap-pac` updates write
+`/etc/snap-pac.ini.pacnew` instead of overwriting it:
+
+```ini
+[root]
+snapshot = false
+```
+
+**3. Disable the Limine watcher:**
+
+```bash
+sudo systemctl disable --now limine-snapper-sync.service
+```
+
+The watcher was mostly a no-op here (`inotifywait` is not installed, so it
+exited immediately at boot), but disabling it keeps boot clean. The Snapper
+plugin (`/usr/lib/snapper/plugins/10-limine-snapper-sync`) still calls
+`limine-snapper-sync` when a snapshot is created/deleted manually, so manual
+snapshots still get Limine boot entries. `snapper-cleanup.timer` also still
+calls `limine-snapper-sync` after its hourly cleanup.
+
+**Verify:**
+
+```bash
+grep -A18 '^\[root\]' /etc/snap-pac.ini | grep '^snapshot'   # snapshot = false
+ls -l /etc/pacman.d/hooks/05-snap-pac-pre.hook \
+      /etc/pacman.d/hooks/zz-snap-pac-post.hook             # -> /dev/null
+systemctl is-enabled limine-snapper-sync.service            # disabled
+systemctl is-active  limine-snapper-sync.service            # inactive
+pacman -Qkk snap-pac | grep snap-pac.ini                    # modified (expected)
+
+# after the next real pacman transaction:
+tail -40 /var/log/pacman.log | grep -E 'snap-pac|limine-snapper'   # expect nothing
+```
+
+> **Do not mask `90-mkinitcpio-install.hook` or `80-limine-efi-deploy.hook`.**
+> Those rebuild the initramfs and deploy Limine after kernel/EFI updates; they
+> are required for booting and are unrelated to snapshot sync.
+
+> **⚠️ `cachyos-snapper-support` resets `/etc/snapper/configs/root`.** Its
+> `pre_remove` deletes the config and `post_install` recreates it from
+> `/etc/snapper/config-templates/cachyos-root`, so `NUMBER_LIMIT` and
+> `NUMBER_LIMIT_IMPORTANT` revert to the template defaults (`2-50`, `4-15`).
+> Back it up before upgrading that package:
+> ```bash
+> sudo cp -a /etc/snapper/configs/root /root/snapper-root.conf.bak
+> ```
+> Restore the old cap if wanted:
+> ```bash
+> sudo snapper -c root set-config NUMBER_LIMIT=2-20 NUMBER_LIMIT_IMPORTANT=4-15
+> ```
+
+> **Pacman itself has no read-only mode for install/remove.** The writes after
+> a transaction come from the hooks above. If the goal is to keep
+> `/etc/pacman.conf` from being replaced, add `NoUpgrade = etc/pacman.conf`
+> under `[options]` (or `sudo chattr +i /etc/pacman.conf`, undo with
+> `chattr -i` before editing). Do not copy `/etc/pacman.conf.pacnew` over the
+> file — it is vanilla Arch and lacks the CachyOS repos/multilib.
 
 ### Safe cleanup (no side effects beyond the deleted, rebuildable data)
 
@@ -1355,7 +1434,7 @@ sudo btrfs filesystem usage /
 
 # 1. snapshots — biggest win; only unique extents are freed
 sudo snapper -c root list
-sudo snapper -c root cleanup number          # prune to NUMBER_LIMIT=20 (min age 30 min)
+sudo snapper -c root cleanup number          # prune to NUMBER_LIMIT (2-50; min age 30 min)
 sudo snapper -c root cleanup empty-pre-post  # drop empty pre/post pairs
 # targeted (review `list` first):
 # sudo snapper -c root delete --sync <N> [<N>...]
