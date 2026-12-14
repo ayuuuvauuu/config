@@ -3,6 +3,19 @@ set -U fish_greeting ""
 set -g fish_key_bindings fish_vi_key_bindings
 set -gx fish_cursor_insert block
 
+# Theme: Quiet — muted gray base, sage git, amber arrow (no blue/purple)
+set -g hydro_color_pwd cccccc       # soft gray — path
+set -g hydro_color_git 9ece6a       # sage — git status
+set -g hydro_color_prompt e0af68    # amber — prompt arrow
+set -g hydro_color_error f7768e     # soft red — errors
+set -g hydro_color_duration 7a7a7a  # dim — slow commands
+set -g hydro_color_start 7a7a7a
+set -g hydro_symbol_prompt ❯
+set -g hydro_multiline true
+set -g fish_prompt_pwd_dir_length 10
+set -g hydro_fetch true             # keep ahead/behind counts fresh (async)
+set -g hydro_cmd_duration_threshold 500
+
 # Key bindings
 bind -M insert ctrl-backspace backward-kill-path-component
 bind ctrl-backspace backward-kill-path-component
