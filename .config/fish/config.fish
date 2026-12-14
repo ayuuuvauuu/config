@@ -3,8 +3,8 @@ set -U fish_greeting ""
 set -g fish_key_bindings fish_vi_key_bindings
 set -gx fish_cursor_insert block
 
-# Theme: Quiet Punch — bright neutral, electric lime git, gold arrow, red errors
-set -g hydro_color_pwd f4f4f5       # bright neutral — path
+# Theme: Quiet Punch — teal path, electric lime git, gold arrow, red errors
+set -g hydro_color_pwd 5eead4       # teal — path
 set -g hydro_color_git a3e635       # electric lime — git status
 set -g hydro_color_prompt ffb020    # gold — prompt arrow
 set -g hydro_color_error ff4d6d     # vivid red — errors
