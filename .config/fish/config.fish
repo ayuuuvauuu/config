@@ -3,13 +3,13 @@ set -U fish_greeting ""
 set -g fish_key_bindings fish_vi_key_bindings
 set -gx fish_cursor_insert block
 
-# Theme: Quiet — muted gray base, sage git, amber arrow (no blue/purple)
-set -g hydro_color_pwd cccccc       # soft gray — path
-set -g hydro_color_git 9ece6a       # sage — git status
-set -g hydro_color_prompt e0af68    # amber — prompt arrow
-set -g hydro_color_error f7768e     # soft red — errors
-set -g hydro_color_duration 7a7a7a  # dim — slow commands
-set -g hydro_color_start 7a7a7a
+# Theme: Quiet Punch — bright neutral, electric lime git, gold arrow, red errors
+set -g hydro_color_pwd f4f4f5       # bright neutral — path
+set -g hydro_color_git a3e635       # electric lime — git status
+set -g hydro_color_prompt ffb020    # gold — prompt arrow
+set -g hydro_color_error ff4d6d     # vivid red — errors
+set -g hydro_color_duration a1a1aa  # gray — slow commands
+set -g hydro_color_start a1a1aa
 set -g hydro_symbol_prompt ❯
 set -g hydro_multiline true
 set -g fish_prompt_pwd_dir_length 10
