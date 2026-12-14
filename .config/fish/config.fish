@@ -3,13 +3,13 @@ set -U fish_greeting ""
 set -g fish_key_bindings fish_vi_key_bindings
 set -gx fish_cursor_insert block
 
-# Theme: Gruvbox dark — warm cream, olive green, mustard, brick red
-set -g hydro_color_pwd ebdbb2       # cream — path
+# Theme: Gruvbox (exact colors)
+set -g hydro_color_pwd 83a598       # blue — path
 set -g hydro_color_git b8bb26       # green — git status
 set -g hydro_color_prompt fabd2f    # mustard — prompt arrow
 set -g hydro_color_error fb4934     # brick red — errors
-set -g hydro_color_duration 928374  # gray — slow commands
-set -g hydro_color_start 928374
+set -g hydro_color_duration a89984  # gray — slow commands
+set -g hydro_color_start fe8019     # orange
 set -g hydro_symbol_prompt ❯
 set -g hydro_multiline true
 set -g fish_prompt_pwd_dir_length 10
