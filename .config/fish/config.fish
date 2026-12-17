@@ -165,3 +165,4 @@ if not set -q WAYLAND_DISPLAY; and not set -q DISPLAY; and string match -q '/dev
     exec sway --unsupported-gpu 2>/var/tmp/sway-last.log
     # exec sway --unsupported-gpu
 end
+fish_add_path "/home/ayu/.local/bin"
