@@ -48,6 +48,7 @@
 #  ─── mime / desktop associations ──────────────────────────────
 !.config/mimeapps.list
 !.local/share/applications/
+!.local/share/applications/**
 !.local/share/applications/sioyek.desktop
 
 #  ─── Notes ────────────────────────────────────────────────────
@@ -86,6 +87,8 @@ Notes/bitsat
 !.config/lazygit/**
 !.config/foot/
 !.config/foot/**
+!.config/xfce4/
+!.config/xfce4/helpers.rc
 !.config/cmus/
 !.config/cmus/**
 !.config/btop/

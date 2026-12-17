@@ -1,0 +1,19 @@
+[Desktop Entry]
+Version=1.0
+Name=yt music
+Comment=music
+Exec=sh -c 'XAPP_FORCE_GTKWINDOW_ICON="webapp-manager" firefox --class WebApp-ytmusic5662 --name WebApp-ytmusic5662 --profile /home/ayu/.local/share/ice/firefox/ytmusic5662 --no-remote "https://music.youtube.com"'
+Terminal=false
+X-MultipleArgs=false
+Type=Application
+Icon=webapp-manager
+Categories=GTK;WebApps;
+MimeType=text/html;text/xml;application/xhtml_xml;
+StartupWMClass=WebApp-ytmusic5662
+StartupNotify=true
+X-WebApp-Browser=Firefox
+X-WebApp-URL=https://music.youtube.com
+X-WebApp-CustomParameters=
+X-WebApp-Navbar=false
+X-WebApp-PrivateWindow=false
+X-WebApp-Isolated=true

@@ -1,0 +1,19 @@
+[Desktop Entry]
+Version=1.0
+Name=instagram
+Comment=Web App
+Exec=sh -c 'XAPP_FORCE_GTKWINDOW_ICON="webapp-manager" firefox --class WebApp-instagram5575 --name WebApp-instagram5575 --profile /home/ayu/.local/share/ice/firefox/instagram5575 --no-remote "https://www.instagram.com/"'
+Terminal=false
+X-MultipleArgs=false
+Type=Application
+Icon=webapp-manager
+Categories=GTK;Network;
+MimeType=text/html;text/xml;application/xhtml_xml;
+StartupWMClass=WebApp-instagram5575
+StartupNotify=true
+X-WebApp-Browser=Firefox
+X-WebApp-URL=https://www.instagram.com/
+X-WebApp-CustomParameters=
+X-WebApp-Navbar=true
+X-WebApp-PrivateWindow=false
+X-WebApp-Isolated=true
