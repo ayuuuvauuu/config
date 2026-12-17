@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Media control for the same player Waybar's custom/playerctl module picks.
+
+set -u
 
 ACTION="${1:-}"
 
@@ -7,31 +10,33 @@ case "$ACTION" in
     *) exit 1 ;;
 esac
 
-# Allowed music services
 ALLOWED_URL='(open[.]spotify[.]com|spotify[.]com|music[.]youtube[.]com|soundcloud[.]com|bandcamp[.]com)'
+ALLOWED_NAME='^(cmus|spotify)([.]|$)'
 
-# Check available MPRIS players
+playing=""
+fallback=""
+
 while IFS= read -r player; do
     [[ -z "$player" ]] && continue
 
-    case "$player" in
-        # Native music players
-        spotify|spotify.*|cmus|cmus.*)
-            playerctl --player="$player" "$ACTION" 2>/dev/null
-            exit $?
-            ;;
+    name=$(playerctl --player="$player" metadata --format '{{playerName}}' 2>/dev/null) || continue
+    url=$(playerctl --player="$player" metadata xesam:url 2>/dev/null)
+    status=$(playerctl --player="$player" status 2>/dev/null) || continue
 
-        # Supported browser players
-        firefox|firefox.*|zen|zen.*|chrome|chrome.*|chromium|chromium.*)
-            url=$(playerctl --player="$player" metadata xesam:url 2>/dev/null)
+    allowed=0
+    [[ "$name" =~ $ALLOWED_NAME ]] && allowed=1
+    [[ "$url" =~ $ALLOWED_URL ]] && allowed=1
+    (( allowed )) || continue
 
-            if [[ "$url" =~ $ALLOWED_URL ]]; then
-                playerctl --player="$player" "$ACTION" 2>/dev/null
-                exit $?
-            fi
-            ;;
-    esac
+    if [[ "$status" == "Playing" ]]; then
+        playing="$player"
+        break
+    fi
 
+    [[ -z "$fallback" ]] && fallback="$player"
 done < <(playerctl --list-all 2>/dev/null)
 
-exit 0
+target="${playing:-$fallback}"
+[[ -z "$target" ]] && exit 0
+
+playerctl --player="$target" "$ACTION" 2>/dev/null

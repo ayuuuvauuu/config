@@ -2,25 +2,33 @@
 # /* ---- 💫 https://github.com/JaKooLit 💫 ---- */  ##
 # Playerctl (Notifications handled by sway-notify-daemon)
 
-# Priority: yt-music > cmus > mpv > spotify > yt > vlc
-# Firefox exposes one MPRIS per browser, so tabs can't be
-# distinguished. Best-effort: if YouTube Music URL is detected,
-# target that instance directly; otherwise fall back to the list.
+# Priority: playing music browser tab > paused music browser tab >
+# cmus/mpv/spotify/other browsers > vlc.
+ALLOWED_URL='(music[.]youtube[.]com|open[.]spotify[.]com|soundcloud[.]com|bandcamp[.]com)'
+
 get_target() {
-    local browsers=""
+    local browsers="" paused_music=""
 
     while IFS= read -r p; do
         case "$p" in
-            firefox*|chrome*|chromium*)
+            firefox*|chrome*|chromium*|zen*)
                 url=$(playerctl --player="$p" metadata xesam:url 2>/dev/null)
-                if [[ "$url" == *"music.youtube.com"* || "$url" == *"open.spotify.com"* ]]; then
-                    echo "$p"
-                    return 0
+                if [[ "$url" =~ $ALLOWED_URL ]]; then
+                    if [[ "$(playerctl --player="$p" status 2>/dev/null)" == "Playing" ]]; then
+                        echo "$p"
+                        return 0
+                    fi
+                    [[ -z "$paused_music" ]] && paused_music="$p"
                 fi
                 browsers+="$p,"
                 ;;
         esac
     done < <(playerctl -l 2>/dev/null)
+
+    if [[ -n "$paused_music" ]]; then
+        echo "$paused_music"
+        return 0
+    fi
 
     browsers="${browsers%,}"
     # playerctl --player picks first running player from the list

@@ -355,3 +355,5 @@ user_pref("layout.frame_rate", 144);
  ****************************************************************************/
 
 user_pref("xpinstall.signatures.required", false); // allow modified zen-mpris-tabs
+
+user_pref("extensions.autoDisableScopes", 0); // allow local/unsigned zen-mpris-tabs
