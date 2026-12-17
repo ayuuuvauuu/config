@@ -66,6 +66,12 @@ image/x-xbitmap=feh.desktop
 image/x-xpixmap=feh.desktop
 image/x-xwindowdump=feh.desktop
 x-scheme-handler/discord=vesktop.desktop
+application/zip=hatchzip.desktop
+application/x-7z-compressed=hatchzip.desktop
+application/x-tar=hatchzip.desktop
+application/x-compressed-tar=hatchzip.desktop
+application/x-xz-compressed-tar=hatchzip.desktop
+application/vnd.rar=hatchzip.desktop
 
 [Added Associations]
 x-scheme-handler/tg=userapp-Telegram Desktop-JPDSR3.desktop;org.telegram.desktop.desktop;

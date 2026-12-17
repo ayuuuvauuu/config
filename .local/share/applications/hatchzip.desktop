@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=HatchZip
+GenericName=Archive Extractor
+Comment=Extract large archives in place, progressively reclaiming disk space
+Exec=/home/ayu/.local/bin/hatchzip extract %f
+TryExec=/home/ayu/.local/bin/hatchzip
+Icon=application-x-archive
+Terminal=true
+Categories=Utility;Archiving;Compression;
+MimeType=application/zip;application/x-7z-compressed;application/x-tar;application/x-compressed-tar;application/x-xz-compressed-tar;application/vnd.rar;
+Keywords=hz;archive;extract;unzip;zip;7z;rar;tar;
